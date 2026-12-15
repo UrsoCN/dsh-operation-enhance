@@ -716,6 +716,7 @@ window.__ModuleLoader__.load({
             ctx.slots.register({
               name: 'conversation.chat.node',
               key: 'user',
+              priority: -1,
               locale: NS,
               children: {
                 'conversation.chat.user.before': { kind: 'chain', scope: 'session' },
@@ -729,6 +730,7 @@ window.__ModuleLoader__.load({
             ctx.slots.register({
               name: 'conversation.chat.node',
               key: 'steering',
+              priority: -1,
               locale: NS,
               inject: sessionId => ({
                 rewind: rewind(sessionId),

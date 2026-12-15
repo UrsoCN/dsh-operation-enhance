@@ -51,6 +51,8 @@ test('registers a Client module with the package identity and required services'
   plugin.apply(ctx)
   const chat = injections.find(entry => entry.key === 'conversation.chat.node').registrations
   assert.deepEqual(chat.map(reg => reg.key), ['user', 'steering', 'operation-enhance-prompt'])
+  assert.equal(chat[0].priority, -1)
+  assert.equal(chat[1].priority, -1)
   const userFace = chat[0].inject('session-1')
   assert.equal(typeof userFace.rewind, 'function')
   assert.equal(typeof userFace.formatClock, 'function')
