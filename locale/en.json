@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Operation enhance",
-    "description": "Edit and resend any earlier user or admitted steering message in the current conversation. Editing stops the active response, clears queued and steering messages, and replaces all later context. Use /btw during or between turns to make an extra model request for a tool-free side answer from the current context with independent reasoning effort."
+    "description": "Edit and resend any earlier user or admitted steering message in the current conversation, then use the version arrows to compare revisions. Editing stops the active response, clears queued and steering messages, and replaces all later context. Use /btw during or between turns to make an extra model request for a tool-free side answer from the current context with independent reasoning effort."
   }
 }

@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
       useMemo,
       useRef,
       useState,
+      useSyncExternalStore,
     } = React
 
     const NS = 'operationEnhance'
@@ -24,6 +25,9 @@ window.__ModuleLoader__.load({
       'edit.placeholder': '编辑消息…',
       'edit.warning': '重发会停止当前回复，并清空待发送和 steering 消息。',
       'edit.attachmentsOnly': '可以留空文本并重发原有附件。',
+      'edit.version': '提示词版本',
+      'edit.previousVersion': '上一个版本',
+      'edit.nextVersion': '下一个版本',
       'btw.title': '旁支提问',
       'btw.thinking': '正在结合当前上下文回答…',
       'btw.failed': '旁支提问失败',
@@ -42,6 +46,9 @@ window.__ModuleLoader__.load({
       'edit.placeholder': 'Edit message…',
       'edit.warning': 'Resending stops the current response and clears queued and steering messages.',
       'edit.attachmentsOnly': 'The existing attachments can be resent with no text.',
+      'edit.version': 'Prompt version',
+      'edit.previousVersion': 'Previous version',
+      'edit.nextVersion': 'Next version',
       'btw.title': 'Side question',
       'btw.thinking': 'Answering from the current context…',
       'btw.failed': 'Side question failed',
@@ -80,6 +87,8 @@ window.__ModuleLoader__.load({
       .oe-inline-button[data-primary] { border-color:var(--dsw-alias-brand-primary); background:color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, var(--dsw-alias-bg-layer-1)); }
       .oe-inline-button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
       .oe-inline-button:disabled { cursor:default; opacity:0.5; }
+      .oe-version { display:inline-flex; align-items:center; gap:1px; color:var(--dsw-alias-label-secondary); }
+      .oe-version-label { min-width:40px; font-size:12px; line-height:18px; text-align:center; white-space:nowrap; }
       .oe-visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
       .oe-btw { margin:8px 0; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); padding:12px 14px; }
       .oe-btw-head { display:flex; align-items:center; gap:8px; min-width:0; }
@@ -169,6 +178,162 @@ window.__ModuleLoader__.load({
       return `${day} ${clock}`
     }
 
+    const PROMPT_EDIT_KIND = 'operation-enhance-prompt'
+
+    function contextKey(kind, id) {
+      return `${kind.length}:${kind}${id}`
+    }
+
+    function editMetadataOf(source) {
+      if (typeof source !== 'object' || source === null || Array.isArray(source)) return undefined
+      const value = source.operationEnhance
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+      if (typeof value.targetMessageId !== 'string' || value.targetMessageId === '') return undefined
+      if (typeof value.rootMessageId !== 'string' || value.rootMessageId === '') return undefined
+      if (!Number.isSafeInteger(value.version) || value.version < 2) return undefined
+      return {
+        targetMessageId: value.targetMessageId,
+        rootMessageId: value.rootMessageId,
+        version: value.version,
+      }
+    }
+
+    const promptEditDefinition = {
+      kind: PROMPT_EDIT_KIND,
+      target: 'chat',
+      match(event) {
+        if (event.type !== 'user/message') return null
+        if (typeof event.surfaceOp !== 'object' || event.surfaceOp === null
+          || event.surfaceOp.op !== 'replace') return null
+        if (editMetadataOf(event.data.source) === undefined) return null
+        return { id: String(event.data.id), role: 'start' }
+      },
+      start(_context, match) {
+        const event = match.event
+        if (event.type !== 'user/message') throw new Error('operation-enhance prompt edit requires user/message')
+        const metadata = editMetadataOf(event.data.source)
+        if (metadata === undefined) throw new Error('operation-enhance prompt edit requires revision metadata')
+        return {
+          kind: PROMPT_EDIT_KIND,
+          messageId: event.data.id,
+          seq: event.seq,
+          time: event.time,
+          content: event.data.content,
+          source: event.data.source,
+          editTargetMessageId: metadata.targetMessageId,
+          editRootMessageId: metadata.rootMessageId,
+          editVersion: metadata.version,
+        }
+      },
+      update: state => state,
+      buildViewNode(context) {
+        const state = context.state
+        if (state === undefined) return null
+        return {
+          key: context.key,
+          kind: PROMPT_EDIT_KIND,
+          id: context.id,
+          target: 'chat',
+          anchorSeq: state.seq,
+          location: context.start?.location ?? context.matches[0]?.location ?? { kind: 'unresolved' },
+          visibility: 'visible',
+          data: state,
+        }
+      },
+    }
+
+    function createVersionStore() {
+      let state = {}
+      const listeners = new Set()
+      const emit = () => { for (const listener of listeners) listener() }
+      return {
+        getSnapshot: () => state,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        observe(root, max) {
+          const current = state[root]
+          if (current !== undefined && current.maxSeen >= max) return
+          state = {
+            ...state,
+            [root]: {
+              selected: max,
+              maxSeen: max,
+            },
+          }
+          emit()
+        },
+        select(root, version) {
+          const current = state[root]
+          if (current === undefined || current.selected === version) return
+          state = { ...state, [root]: { ...current, selected: version } }
+          emit()
+        },
+      }
+    }
+
+    function useEditChain(useChat, root) {
+      const signature = useChat(snapshot => {
+        let max = 1
+        let activeMessageId = root
+        for (const node of snapshot?.nodes.values() ?? []) {
+          if (node.kind !== PROMPT_EDIT_KIND) continue
+          if (node.data.editRootMessageId !== root || node.data.editVersion <= max) continue
+          max = node.data.editVersion
+          activeMessageId = node.data.messageId
+        }
+        return `${max}\u0000${activeMessageId}`
+      })
+      const separator = signature.indexOf('\u0000')
+      return {
+        max: Number(signature.slice(0, separator)),
+        activeMessageId: signature.slice(separator + 1),
+      }
+    }
+
+    function editMarker(root, version) {
+      return h('span', {
+        'data-oe-edit-root': root,
+        'data-oe-edit-version': String(version),
+        hidden: true,
+      })
+    }
+
+    function wrapperSelector(root, version) {
+      return `[data-chat-flow-key]:has(> [data-oe-edit-root=${JSON.stringify(root)}][data-oe-edit-version=${JSON.stringify(String(version))}])`
+    }
+
+    function editVisibilityCss(root, max, selected) {
+      if (max < 2) return ''
+      const first = wrapperSelector(root, 1)
+      const current = wrapperSelector(root, selected)
+      const next = selected < max ? wrapperSelector(root, selected + 1) : undefined
+      let css = ''
+      if (selected > 1) {
+        css += `${first}{display:none!important;}`
+        css += `${first}~*:has(~${current}){display:none!important;}`
+      }
+      if (next !== undefined) css += `${next},${next}~*{display:none!important;}`
+      return css
+    }
+
+    function VersionSwitcher({ root, max, selected, store, t }) {
+      if (max < 2) return null
+      return h('span', { className: 'oe-version', 'aria-label': t('edit.version') },
+        h(IconButton, {
+          label: t('edit.previousVersion'),
+          disabled: selected <= 1,
+          onClick: () => { store.select(root, selected - 1) },
+        }, h(ProductIcon, { id: 'chevron-left-outline-regular', size: 14 })),
+        h('span', { className: 'oe-version-label', 'aria-live': 'polite' }, `${selected} / ${max}`),
+        h(IconButton, {
+          label: t('edit.nextVersion'),
+          disabled: selected >= max,
+          onClick: () => { store.select(root, selected + 1) },
+        }, h(ProductIcon, { id: 'chevron-right-outline-regular', size: 14 })))
+    }
+
     function textOf(content) {
       if (!Array.isArray(content)) return ''
       return content
@@ -223,8 +388,20 @@ window.__ModuleLoader__.load({
       loadImage,
       rewind,
       formatClock,
+      useChat,
+      versionStore,
     }) {
       const data = node.data
+      const metadata = editMetadataOf(data.source)
+      const root = metadata?.rootMessageId ?? data.messageId ?? ''
+      const ownVersion = metadata?.version ?? 1
+      const chain = useEditChain(useChat, root)
+      const versionState = useSyncExternalStore(
+        versionStore.subscribe,
+        versionStore.getSnapshot,
+        versionStore.getSnapshot,
+      )
+      const selectedVersion = versionState[root]?.selected ?? chain.max
       const [editing, setEditing] = useState(false)
       const [draft, setDraft] = useState('')
       const [saving, setSaving] = useState(false)
@@ -249,6 +426,9 @@ window.__ModuleLoader__.load({
         || (data.referenceLabels?.length ?? 0) > 0
       const canSubmit = !saving && (draft.trim().length > 0 || prepared.content.attachments.length > 0)
 
+      useEffect(() => {
+        if (root !== '') versionStore.observe(root, chain.max)
+      }, [chain.max, root, versionStore])
       useEffect(() => () => { window.clearTimeout(copiedTimer.current) }, [])
       useLayoutEffect(() => {
         if (!editing) return
@@ -295,7 +475,7 @@ window.__ModuleLoader__.load({
         setError(undefined)
         let failure
         try {
-          failure = await rewind(data.messageId, draft)
+          failure = await rewind(chain.activeMessageId, draft)
         } catch (cause) {
           failure = cause instanceof Error ? cause.message : String(cause)
         }
@@ -318,6 +498,21 @@ window.__ModuleLoader__.load({
         void submitEdit()
       }
 
+      const versionUi = chain.max < 2
+        ? null
+        : h(Fragment, null,
+          h('style', { 'data-operation-enhance-version': root },
+            editVisibilityCss(root, chain.max, selectedVersion)),
+          editMarker(root, ownVersion))
+      if (selectedVersion !== ownVersion) return versionUi
+      const switcher = h(VersionSwitcher, {
+        root,
+        max: chain.max,
+        selected: selectedVersion,
+        store: versionStore,
+        t,
+      })
+
       const source = typeof renderSlotChain === 'function' && h('div', { className: 'oe-user-before' },
         renderSlotChain('conversation.chat.user.before', {
           source: data.source,
@@ -326,6 +521,7 @@ window.__ModuleLoader__.load({
 
       if (editing) {
         return h(Fragment, null,
+          versionUi,
           h('div', {
             className: 'oe-user-row',
             'data-chat-steering-batch': node.kind === 'steering' && data.batchStart === true ? 'start' : undefined,
@@ -378,6 +574,7 @@ window.__ModuleLoader__.load({
       }
 
       return h(Fragment, null,
+        versionUi,
         h('div', {
           className: 'oe-user-row',
           'data-chat-steering-batch': node.kind === 'steering' && data.batchStart === true ? 'start' : undefined,
@@ -404,7 +601,8 @@ window.__ModuleLoader__.load({
               onClick: beginEdit,
               buttonRef: editButton,
             }, h(ProductIcon, { id: 'edit-outline-regular' }))
-            : null)))
+            : null,
+          switcher)))
     }
 
     function BtwCommandView({ node, t }) {
@@ -454,10 +652,15 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.commands'],
+      inject: ['slots', 'locale', 'remote', 'remote.commands', 'uiConversation'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'operation-enhance: dictionaries')
         const chatT = ctx.locale.bind('chat')
+        const versionStore = createVersionStore()
+        ctx.effect(
+          () => ctx.uiConversation.events.register(promptEditDefinition),
+          'operation-enhance: prompt edit conversation definition',
+        )
         const rewind = sessionId => async (messageId, text) => {
           const line = `/rewind ${JSON.stringify({ messageId, text })}`
           const result = await ctx.remote.commands.execute(sessionId, line, [])
@@ -485,6 +688,7 @@ window.__ModuleLoader__.load({
               inject: sessionId => ({
                 rewind: rewind(sessionId),
                 formatClock: (time, day) => formatMessageClock(time, chatT, day),
+                versionStore,
               }),
             }, UserNodeView),
             ctx.slots.register({
@@ -495,6 +699,20 @@ window.__ModuleLoader__.load({
                 rewind: rewind(sessionId),
                 formatClock: (time, day) => formatMessageClock(time, chatT, day),
                 renderSlotChain: () => null,
+                versionStore,
+              }),
+            }, UserNodeView),
+            ctx.slots.register({
+              name: 'conversation.chat.node',
+              key: PROMPT_EDIT_KIND,
+              locale: NS,
+              children: {
+                'conversation.chat.user.before': { kind: 'chain', scope: 'session' },
+              },
+              inject: sessionId => ({
+                rewind: rewind(sessionId),
+                formatClock: (time, day) => formatMessageClock(time, chatT, day),
+                versionStore,
               }),
             }, UserNodeView),
           ]

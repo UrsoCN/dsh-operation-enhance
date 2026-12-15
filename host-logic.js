@@ -170,6 +170,40 @@ export async function collectBtwAnswer(stream) {
 }
 
 /**
+ * Read operation-enhance revision metadata from a durable user-message source.
+ * @param {unknown} source message source.
+ * @returns {{targetMessageId: string, rootMessageId: string, version: number} | undefined} valid metadata.
+ */
+export function editMetadataOf(source) {
+  if (typeof source !== 'object' || source === null || Array.isArray(source)) return undefined
+  const value = source.operationEnhance
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  if (typeof value.targetMessageId !== 'string' || value.targetMessageId === '') return undefined
+  if (typeof value.rootMessageId !== 'string' || value.rootMessageId === '') return undefined
+  if (!Number.isSafeInteger(value.version) || value.version < 2) return undefined
+  return {
+    targetMessageId: value.targetMessageId,
+    rootMessageId: value.rootMessageId,
+    version: value.version,
+  }
+}
+
+/**
+ * Build metadata for the next prompt revision while keeping all standard JSON fields.
+ * @param {unknown} source source of the currently active prompt.
+ * @param {string} targetMessageId identity being replaced.
+ * @returns {{targetMessageId: string, rootMessageId: string, version: number}} next metadata.
+ */
+export function nextEditMetadata(source, targetMessageId) {
+  const previous = editMetadataOf(source)
+  return {
+    targetMessageId,
+    rootMessageId: previous?.rootMessageId ?? targetMessageId,
+    version: previous === undefined ? 2 : previous.version + 1,
+  }
+}
+
+/**
  * Find the active user prompt and its inclusive surface tail.
  * @param {{surface: {nodes: readonly number[]}, snapshotEvents(from?: number, to?: number): readonly unknown[]}} session live Session.
  * @param {string} messageId durable user message identity.

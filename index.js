@@ -7,6 +7,7 @@ import {
   chooseReasoningEffort,
   collectBtwAnswer,
   findActiveUserPrompt,
+  nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
   parseRewindInput,
@@ -83,7 +84,10 @@ async function rewindPrompt(ctx, invocation) {
       id: randomUUID(),
       role: 'user',
       content,
-      source: { kind: 'user' },
+      source: {
+        ...target.event.data.source,
+        operationEnhance: nextEditMetadata(target.event.data.source, request.messageId),
+      },
     }, {
       surfaceOp: { op: 'replace', startSeq: target.targetSeq, endSeq: target.tailSeq },
       sourceEventSeqs: target.shadowedSeqs,

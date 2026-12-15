@@ -5,7 +5,9 @@ import {
   buildEditedContent,
   chooseReasoningEffort,
   collectBtwAnswer,
+  editMetadataOf,
   findActiveUserPrompt,
+  nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
   parseRewindInput,
@@ -96,6 +98,22 @@ test('frames BTW as a no-tools side question', () => {
   assert.match(message.content[0].text, /side question/)
   assert.match(message.content[0].text, /Do not call tools/)
   assert.match(message.content[0].text, /Why this API\?/)
+})
+
+test('builds and reads durable prompt revision metadata', () => {
+  const first = nextEditMetadata({ kind: 'user' }, 'message-1')
+  assert.deepEqual(first, {
+    targetMessageId: 'message-1',
+    rootMessageId: 'message-1',
+    version: 2,
+  })
+  assert.deepEqual(editMetadataOf({ kind: 'user', operationEnhance: first }), first)
+  assert.deepEqual(nextEditMetadata({ operationEnhance: first }, 'message-2'), {
+    targetMessageId: 'message-2',
+    rootMessageId: 'message-1',
+    version: 3,
+  })
+  assert.equal(editMetadataOf({ kind: 'user', operationEnhance: { ...first, version: 1 } }), undefined)
 })
 
 test('finds an active human prompt and includes the full surface tail', () => {

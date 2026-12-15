@@ -20,9 +20,11 @@ test('registers a Client module with the package identity and required services'
   const plugin = loaded.factory(() => ({}))
   assert.ok(plugin.inject.includes('slots'))
   assert.ok(plugin.inject.includes('remote.commands'))
+  assert.ok(plugin.inject.includes('uiConversation'))
   assert.equal(typeof plugin.apply, 'function')
 
   const injections = []
+  const definitions = []
   const ctx = {
     effect(callback) { return callback() },
     locale: {
@@ -37,10 +39,18 @@ test('registers a Client module with the package identity and required services'
       register(options) { return options },
     },
     remote: { commands: { execute: async () => ({ ok: true, value: {} }) } },
+    uiConversation: {
+      events: {
+        register(definition) {
+          definitions.push(definition)
+          return () => {}
+        },
+      },
+    },
   }
   plugin.apply(ctx)
   const chat = injections.find(entry => entry.key === 'conversation.chat.node').registrations
-  assert.deepEqual(chat.map(reg => reg.key), ['user', 'steering'])
+  assert.deepEqual(chat.map(reg => reg.key), ['user', 'steering', 'operation-enhance-prompt'])
   const userFace = chat[0].inject('session-1')
   assert.equal(typeof userFace.rewind, 'function')
   assert.equal(typeof userFace.formatClock, 'function')
@@ -48,6 +58,41 @@ test('registers a Client module with the package identity and required services'
   assert.equal(commandView.registrations.key, 'btw')
   const overlays = injections.filter(entry => entry.key === 'shell.overlay')
   assert.deepEqual(overlays.map(entry => entry.registrations.id), ['operation-enhance.styles'])
+
+  const editDefinition = definitions.find(definition => definition.kind === 'operation-enhance-prompt')
+  const replacement = {
+    type: 'user/message',
+    seq: 12,
+    time: 100,
+    surfaceOp: { op: 'replace', startSeq: 4, endSeq: 9 },
+    data: {
+      id: 'edited-message',
+      role: 'user',
+      content: [{ type: 'text', text: 'edited' }],
+      source: {
+        kind: 'user',
+        operationEnhance: {
+          targetMessageId: 'root-message',
+          rootMessageId: 'root-message',
+          version: 2,
+        },
+      },
+    },
+  }
+  assert.deepEqual(editDefinition.match(replacement), { id: 'edited-message', role: 'start' })
+  assert.equal(editDefinition.match({ ...replacement, surfaceOp: 'append' }), null)
+  const state = editDefinition.start(null, { event: replacement })
+  assert.equal(state.editRootMessageId, 'root-message')
+  assert.equal(state.editVersion, 2)
+  const node = editDefinition.buildViewNode({
+    key: 'prompt-key',
+    id: 'edited-message',
+    state,
+    start: { location: { kind: 'unresolved' } },
+    matches: [],
+  })
+  assert.equal(node.kind, 'operation-enhance-prompt')
+  assert.equal(node.anchorSeq, 12)
 
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(loaded.id, manifest.name)
