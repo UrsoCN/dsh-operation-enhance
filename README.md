@@ -32,6 +32,13 @@
 - 禁用插件后，原生 Chat 不会显示 replacement 用户气泡和版本切换控件，因为原生 Chat 只把 append 的 `user/message` 建成用户行；模型上下文本身不会回退。
 - 多次编辑始终替换当前活动版本，并递增 `version`。旧版本仅用于界面比较；从旧版本再次点击编辑时，会以该旧文本创建新的最新版本。普通新消息始终基于当前最新版本继续。
 
+## 与 DSH 原生统计的关系
+
+- **输出速度**：来自 `sessionStats`，只统计 Session log 中带 `step/start` 和 `assistant/message` 的主 Agent 步骤。编辑重发产生的新步骤会照常计入；`/btw` 不创建 step，因此不会改变速度。
+- **总 token 与缓存命中率**：来自 `tokenUsage`，按整份 Session log 累计所有主 Agent 的 `assistant/message` / `assistant/attempt` usage。被 surface replacement 隐藏的旧回复仍然计入，因为它确实产生过费用；这不是“当前分支 token 数”。`/btw` 是未写入 Session 的额外模型请求，因此不会出现在这两个数字中，实际供应商账单可能高于原生总额。
+- **Context usage**：来自最近一次主 Agent 请求的 provider usage 和 surface 变化。编辑 replacement 没有 DSH compaction 使用的 shadow-price claim，所以刚重发时可能短暂保留编辑前的占用值；新回复完成并报告 usage 后会重新校准。`/btw` 不写 Session，也不会改变 Context usage。
+- **缓存命中变化**：编辑会改变请求前缀并使后续 provider KV cache 失效，因此重发后的缓存命中率可能下降；这是真实缓存行为，不是统计错误。
+
 ## 边界
 
 - 只能编辑本会话中仍处于活动 surface 的人类用户消息；编辑目标会被重新写入为一条新消息，文本块会被替换，图片和文件附件会保留。
