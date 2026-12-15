@@ -27,6 +27,7 @@ test('registers a Client module with the package identity and required services'
     effect(callback) { return callback() },
     locale: {
       register() { return () => {} },
+      bind() { return (key, values) => `${key}:${values?.m ?? ''}/${values?.d ?? ''}` },
     },
     slots: {
       inject(key, callback) {
@@ -40,9 +41,13 @@ test('registers a Client module with the package identity and required services'
   plugin.apply(ctx)
   const chat = injections.find(entry => entry.key === 'conversation.chat.node').registrations
   assert.deepEqual(chat.map(reg => reg.key), ['user', 'steering'])
+  const userFace = chat[0].inject('session-1')
+  assert.equal(typeof userFace.rewind, 'function')
+  assert.equal(typeof userFace.formatClock, 'function')
   const commandView = injections.find(entry => entry.key === 'conversation.chat.commandview')
   assert.equal(commandView.registrations.key, 'btw')
-  assert.ok(injections.some(entry => entry.key === 'shell.overlay'))
+  const overlays = injections.filter(entry => entry.key === 'shell.overlay')
+  assert.deepEqual(overlays.map(entry => entry.registrations.id), ['operation-enhance.styles'])
 
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(loaded.id, manifest.name)
