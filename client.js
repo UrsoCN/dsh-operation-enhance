@@ -39,6 +39,9 @@ window.__ModuleLoader__.load({
       'btw.empty': '还没有 /btw 旁支提问。',
       'btw.answer': '回答',
       'btw.truncated': '输出仍受 token 上限限制，可能未完整结束。',
+      'btw.editQuestion': '将此问题放回输入框',
+      'btw.placeholder': '输入 BTW 问题，或输入 /btw …',
+      'btw.send': '发送 BTW 问题',
     }
     const en = {
       'edit.action': 'Edit & resend',
@@ -65,6 +68,9 @@ window.__ModuleLoader__.load({
       'btw.empty': 'No /btw side questions yet.',
       'btw.answer': 'Answer',
       'btw.truncated': 'Output may still be incomplete because it reached the token limit.',
+      'btw.editQuestion': 'Put this question back in the input',
+      'btw.placeholder': 'Ask a BTW question, or type /btw …',
+      'btw.send': 'Send BTW question',
     }
 
     const STYLE = `
@@ -100,16 +106,25 @@ window.__ModuleLoader__.load({
       .oe-version { display:inline-flex; align-items:center; gap:1px; color:var(--dsw-alias-label-secondary); }
       .oe-version-label { min-width:40px; font-size:12px; line-height:18px; text-align:center; white-space:nowrap; }
       .oe-visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-      .oe-sidebar-btw { display:flex; flex-direction:column; gap:12px; padding:14px; color:var(--dsw-alias-label-primary); }
+      .oe-sidebar-btw { display:flex; flex-direction:column; height:100%; min-height:0; color:var(--dsw-alias-label-primary); }
+      .oe-sidebar-scroll { display:flex; flex:1 1 auto; flex-direction:column; gap:12px; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:14px; }
       .oe-sidebar-empty { color:var(--dsw-alias-label-secondary); font-size:13px; line-height:20px; padding:16px 4px; }
       .oe-sidebar-thread { border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); padding:12px; }
+      .oe-sidebar-thread[data-pending] { border-style:dashed; }
       .oe-sidebar-question { margin:0; font-size:14px; font-weight:600; line-height:21px; white-space:pre-wrap; overflow-wrap:anywhere; }
-      .oe-sidebar-meta { display:flex; align-items:center; gap:8px; margin-bottom:6px; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:18px; }
+      .oe-sidebar-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:18px; }
+      .oe-sidebar-question-actions { display:inline-flex; margin:-6px -6px -6px 0; }
       .oe-sidebar-answer { margin:10px 0 0; font-size:14px; line-height:22px; overflow-wrap:anywhere; }
       .oe-sidebar-answer p { margin:0 0 8px; white-space:pre-wrap; }
       .oe-sidebar-answer p:last-child { margin-bottom:0; }
       .oe-sidebar-running { color:var(--dsw-alias-label-secondary); font-size:13px; line-height:20px; margin-top:8px; }
       .oe-sidebar-error { color:var(--dsw-alias-state-error-primary); font-size:13px; line-height:20px; margin-top:8px; white-space:pre-wrap; }
+      .oe-sidebar-compose { flex:none; border-top:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); padding:10px 12px 12px; }
+      .oe-sidebar-input { box-sizing:border-box; width:100%; min-height:54px; max-height:180px; resize:vertical; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font:inherit; font-size:13px; line-height:20px; outline:none; padding:8px 10px; }
+      .oe-sidebar-input:focus { border-color:var(--dsw-alias-brand-primary); }
+      .oe-sidebar-input::placeholder { color:var(--dsw-alias-label-secondary); }
+      .oe-sidebar-compose-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:6px; }
+      .oe-sidebar-hint { color:var(--dsw-alias-label-secondary); font-size:11px; }
       @media (max-width: 640px) {
         .oe-inline-stack { width:100%; }
       }
@@ -687,33 +702,111 @@ window.__ModuleLoader__.load({
         text.split(/\n{2,}/u).map((paragraph, index) => h('p', { key: index }, inlineMarkdown(paragraph))))
     }
 
-    function BtwSidebarBody({ source, t }) {
+    function BtwSidebarBody({ source, send, t }) {
       const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+      const [draft, setDraft] = useState('')
+      const [pending, setPending] = useState()
+      const [sending, setSending] = useState(false)
+      const [error, setError] = useState()
+      const scroll = useRef(null)
+      const input = useRef(null)
       const entries = useMemo(() => {
         if (snapshot === undefined) return []
         return [...snapshot.nodes.values()]
           .filter(node => node.kind === 'command' && node.data.name === 'btw')
           .sort((left, right) => left.data.seq - right.data.seq)
       }, [snapshot])
-      if (entries.length === 0) return h('div', { className: 'oe-sidebar-btw' },
-        h('div', { className: 'oe-sidebar-empty' }, t('btw.empty')))
+      useEffect(() => {
+        const node = scroll.current
+        if (node !== null) node.scrollTop = node.scrollHeight
+      }, [entries.length, pending, error])
+      const submit = async () => {
+        const question = draft.trim().replace(/^\/btw(?:\s+|$)/u, '').trim()
+        if (question === '' || sending) return
+        setSending(true)
+        setPending({ question, afterSeq: entries.at(-1)?.data.seq ?? -1 })
+        setError(undefined)
+        setDraft('')
+        let failure
+        try {
+          failure = await send(question)
+        } catch (cause) {
+          failure = cause instanceof Error ? cause.message : String(cause)
+        }
+        setPending(undefined)
+        setSending(false)
+        if (failure !== undefined) {
+          setError(failure)
+          setDraft(question)
+        }
+      }
+      const onKeyDown = event => {
+        const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+        if (event.key !== 'Enter' || event.shiftKey || composing) return
+        event.preventDefault()
+        void submit()
+      }
+      const edit = question => {
+        setDraft(question)
+        setError(undefined)
+        window.setTimeout(() => input.current?.focus(), 0)
+      }
+      const pendingVisible = pending !== undefined && !entries.some(node => (
+        node.data.seq > pending.afterSeq && btwQuestion(node.data.args) === pending.question
+      ))
       return h('div', { className: 'oe-sidebar-btw' },
-        entries.map(node => {
-          const question = btwQuestion(node.data.args)
-          const outcome = node.data.outcome
-          const answer = outcome?.kind === 'success' ? btwAnswer(outcome.text) : ''
-          const truncated = answer.includes('[BTW output is still truncated')
-          return h('section', { className: 'oe-sidebar-thread', key: node.key },
-            h('div', { className: 'oe-sidebar-meta' }, 'BTW'),
-            h('p', { className: 'oe-sidebar-question' }, question),
-            outcome === null
-              ? h('div', { className: 'oe-sidebar-running', role: 'status' }, t('btw.thinking'))
-              : outcome.kind === 'error'
-                ? h('div', { className: 'oe-sidebar-error', role: 'alert' }, outcome.text ?? t('btw.failed'))
-                : h(Fragment, null,
-                  h(BtwMarkdown, { text: answer }),
-                  truncated ? h('div', { className: 'oe-sidebar-error' }, t('btw.truncated')) : null))
-        }))
+        h('div', { className: 'oe-sidebar-scroll', ref: scroll },
+          entries.length === 0 && pending === undefined
+            ? h('div', { className: 'oe-sidebar-empty' }, t('btw.empty'))
+            : entries.map(node => {
+              const question = btwQuestion(node.data.args)
+              const outcome = node.data.outcome
+              const answer = outcome?.kind === 'success' ? btwAnswer(outcome.text) : ''
+              const truncated = answer.includes('[BTW output is still truncated')
+              return h('section', { className: 'oe-sidebar-thread', key: node.key },
+                h('div', { className: 'oe-sidebar-meta' },
+                  'BTW',
+                  h('span', { className: 'oe-sidebar-question-actions' },
+                    h(IconButton, {
+                      label: t('btw.editQuestion'),
+                      onClick: () => edit(question),
+                    }, h(ProductIcon, { id: 'edit-outline-regular' })))),
+                h('p', { className: 'oe-sidebar-question' }, question),
+                outcome === null
+                  ? h('div', { className: 'oe-sidebar-running', role: 'status' }, t('btw.thinking'))
+                  : outcome.kind === 'error'
+                    ? h('div', { className: 'oe-sidebar-error', role: 'alert' }, outcome.text ?? t('btw.failed'))
+                    : h(Fragment, null,
+                      h(BtwMarkdown, { text: answer }),
+                      truncated ? h('div', { className: 'oe-sidebar-error' }, t('btw.truncated')) : null))
+            }),
+          pendingVisible
+            ? h('section', { className: 'oe-sidebar-thread', 'data-pending': '' },
+              h('div', { className: 'oe-sidebar-meta' }, 'BTW'),
+              h('p', { className: 'oe-sidebar-question' }, pending.question),
+              h('div', { className: 'oe-sidebar-running', role: 'status' }, t('btw.thinking')))
+            : null),        h('div', { className: 'oe-sidebar-compose' },
+          error === undefined
+            ? null
+            : h('div', { className: 'oe-sidebar-error', role: 'alert' }, error),
+          h('textarea', {
+            ref: input,
+            className: 'oe-sidebar-input',
+            rows: 2,
+            value: draft,
+            disabled: sending,
+            placeholder: t('btw.placeholder'),
+            'aria-label': t('btw.placeholder'),
+            onChange: event => { setDraft(event.currentTarget.value) },
+            onKeyDown,
+          }),
+          h('div', { className: 'oe-sidebar-compose-actions' },
+            h('span', { className: 'oe-sidebar-hint' }, 'Enter ↵'),
+            h(IconButton, {
+              label: sending ? t('btw.thinking') : t('btw.send'),
+              disabled: sending || draft.trim() === '',
+              onClick: () => { void submit() },
+            }, h(ProductIcon, { id: 'send-outline-regular' })))))
     }
 
     function BtwLauncher({ t, open }) {
@@ -863,7 +956,17 @@ window.__ModuleLoader__.load({
               const target = binding === undefined || conversation === undefined
                 ? undefined
                 : conversation.binding(binding).target('chat')
-              return { source: target ?? EMPTY_BTW_SOURCE }
+              return {
+                source: target ?? EMPTY_BTW_SOURCE,
+                send: async question => {
+                  const commands = ctx.get('remote')?.commands
+                  if (commands === undefined) return 'The command service is unavailable.'
+                  const result = await commands.execute(sessionId, `/btw ${question}`, [])
+                  if (!result.ok) return `${result.error.message} (${result.error.code})`
+                  if (result.value === undefined) return 'The BTW command is unavailable.'
+                  return result.value.result.kind === 'error' ? result.value.result.text : undefined
+                },
+              }
             },
           }, BtwSidebarBody)
         })
