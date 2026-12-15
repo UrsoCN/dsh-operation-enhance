@@ -352,7 +352,7 @@ window.__ModuleLoader__.load({
 
     function VersionSwitcher({ root, max, selected, store, t }) {
       if (max < 2) return null
-      return h('span', { className: 'oe-version', 'aria-label': t('edit.version') },
+      return h('span', { className: 'oe-version', role: 'group', 'aria-label': t('edit.version') },
         h(IconButton, {
           label: t('edit.previousVersion'),
           disabled: selected <= 1,
