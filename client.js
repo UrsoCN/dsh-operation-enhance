@@ -66,7 +66,7 @@ window.__ModuleLoader__.load({
       .oe-icon-button:hover:not(:disabled) { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
       .oe-icon-button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
       .oe-icon-button:disabled { opacity:0.5; cursor:default; }
-      .oe-tooltip { position:absolute; right:0; bottom:calc(100% + 6px); z-index:20; width:max-content; max-width:240px; border:1px solid var(--dsw-alias-border-l1); border-radius:6px; background:var(--dsw-alias-bg-overlay); color:var(--dsw-alias-label-primary); box-shadow:0 6px 20px color-mix(in srgb, var(--dsw-alias-bg-base) 55%, transparent); font-size:12px; line-height:18px; opacity:0; padding:5px 8px; pointer-events:none; transform:translateY(2px); transition:opacity 80ms ease, transform 80ms ease; }
+      .oe-tooltip { position:absolute; right:0; top:calc(100% + 6px); z-index:20; width:max-content; max-width:240px; border:1px solid var(--dsw-alias-border-l1); border-radius:6px; background:var(--dsw-alias-bg-overlay); color:var(--dsw-alias-label-primary); box-shadow:0 6px 20px color-mix(in srgb, var(--dsw-alias-bg-base) 55%, transparent); font-size:12px; line-height:18px; opacity:0; padding:5px 8px; pointer-events:none; transform:translateY(-2px); transition:opacity 80ms ease, transform 80ms ease; }
       .oe-icon-anchor:hover .oe-tooltip, .oe-icon-anchor:focus-within .oe-tooltip { opacity:1; transform:translateY(0); }
       .oe-inline-stack { display:flex; flex-direction:column; align-items:flex-end; gap:8px; min-width:0; width:min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%); }
       .oe-inline-bubble { box-sizing:border-box; width:100%; border:1px solid var(--dsw-alias-border-l1); border-radius:18px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); padding:12px 14px 10px; }
@@ -389,7 +389,7 @@ window.__ModuleLoader__.load({
           facts: prepared.facts,
           interactive: true,
         }),
-        h('div', { className: 'oe-user-actions' },
+        h('div', { className: 'oe-user-actions', 'data-clock': 'start' },
           h('time', {
             className: 'oe-user-time',
             dateTime: new Date(data.time).toISOString(),
