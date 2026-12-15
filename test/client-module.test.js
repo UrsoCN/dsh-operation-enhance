@@ -54,8 +54,8 @@ test('registers a Client module with the package identity and required services'
   const userFace = chat[0].inject('session-1')
   assert.equal(typeof userFace.rewind, 'function')
   assert.equal(typeof userFace.formatClock, 'function')
-  const commandView = injections.find(entry => entry.key === 'conversation.chat.commandview')
-  assert.equal(commandView.registrations.key, 'btw')
+  const commandViews = injections.find(entry => entry.key === 'conversation.chat.commandview').registrations
+  assert.deepEqual(commandViews.map(reg => reg.key), ['btw', 'rewind'])
   const overlays = injections.filter(entry => entry.key === 'shell.overlay')
   assert.deepEqual(overlays.map(entry => entry.registrations.id), ['operation-enhance.styles'])
 
@@ -80,8 +80,13 @@ test('registers a Client module with the package identity and required services'
     },
   }
   assert.deepEqual(editDefinition.match(replacement), { id: 'edited-message', role: 'start' })
+  assert.deepEqual(editDefinition.match({
+    ...replacement,
+    data: { ...replacement.data, source: { kind: 'user' } },
+  }), { id: 'edited-message', role: 'start' })
   assert.equal(editDefinition.match({ ...replacement, surfaceOp: 'append' }), null)
   const state = editDefinition.start(null, { event: replacement })
+  assert.equal(state.editTargetSeq, 4)
   assert.equal(state.editRootMessageId, 'root-message')
   assert.equal(state.editVersion, 2)
   const node = editDefinition.buildViewNode({

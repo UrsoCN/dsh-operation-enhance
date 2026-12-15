@@ -205,14 +205,16 @@ window.__ModuleLoader__.load({
         if (event.type !== 'user/message') return null
         if (typeof event.surfaceOp !== 'object' || event.surfaceOp === null
           || event.surfaceOp.op !== 'replace') return null
-        if (editMetadataOf(event.data.source) === undefined) return null
+        if (event.data.source?.kind !== 'user') return null
         return { id: String(event.data.id), role: 'start' }
       },
       start(_context, match) {
         const event = match.event
         if (event.type !== 'user/message') throw new Error('operation-enhance prompt edit requires user/message')
+        if (typeof event.surfaceOp !== 'object' || event.surfaceOp === null) {
+          throw new Error('operation-enhance prompt edit requires a replacement surface operation')
+        }
         const metadata = editMetadataOf(event.data.source)
-        if (metadata === undefined) throw new Error('operation-enhance prompt edit requires revision metadata')
         return {
           kind: PROMPT_EDIT_KIND,
           messageId: event.data.id,
@@ -220,9 +222,10 @@ window.__ModuleLoader__.load({
           time: event.time,
           content: event.data.content,
           source: event.data.source,
-          editTargetMessageId: metadata.targetMessageId,
-          editRootMessageId: metadata.rootMessageId,
-          editVersion: metadata.version,
+          editTargetSeq: event.surfaceOp.startSeq,
+          editTargetMessageId: metadata?.targetMessageId,
+          editRootMessageId: metadata?.rootMessageId,
+          editVersion: metadata?.version,
         }
       },
       update: state => state,
@@ -273,22 +276,51 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function useEditChain(useChat, root) {
+    function useEditChain(useChat, current) {
       const signature = useChat(snapshot => {
-        let max = 1
-        let activeMessageId = root
+        const edits = new Map()
         for (const node of snapshot?.nodes.values() ?? []) {
-          if (node.kind !== PROMPT_EDIT_KIND) continue
-          if (node.data.editRootMessageId !== root || node.data.editVersion <= max) continue
-          max = node.data.editVersion
-          activeMessageId = node.data.messageId
+          if (node.kind === PROMPT_EDIT_KIND) edits.set(node.data.seq, node.data)
         }
-        return `${max}\u0000${activeMessageId}`
+        const chainOf = edit => {
+          const chain = [edit]
+          const visited = new Set(chain.map(item => item.seq))
+          let cursor = edit
+          while (edits.has(cursor.editTargetSeq) && !visited.has(cursor.editTargetSeq)) {
+            cursor = edits.get(cursor.editTargetSeq)
+            visited.add(cursor.seq)
+            chain.push(cursor)
+          }
+          return { rootSeq: cursor.editTargetSeq, chain }
+        }
+        let rootSeq
+        let ownVersion = 1
+        if (current.isEdit) {
+          const inspected = chainOf(current)
+          rootSeq = inspected.rootSeq
+          ownVersion = inspected.chain.length + 1
+        } else {
+          rootSeq = current.seq
+        }
+        let max = 1
+        let activeMessageId = current.messageId
+        for (const edit of edits.values()) {
+          const inspected = chainOf(edit)
+          if (inspected.rootSeq !== rootSeq) continue
+          const version = inspected.chain.length + 1
+          if (version > max) {
+            max = version
+            activeMessageId = edit.messageId
+          }
+        }
+        return `${rootSeq}\u0000${ownVersion}\u0000${max}\u0000${activeMessageId}`
       })
-      const separator = signature.indexOf('\u0000')
+      const [rootSeq, ownVersion, max, activeMessageId] = signature.split('\u0000')
       return {
-        max: Number(signature.slice(0, separator)),
-        activeMessageId: signature.slice(separator + 1),
+        root: `seq:${rootSeq}`,
+        ownVersion: Number(ownVersion),
+        max: Number(max),
+        activeMessageId,
       }
     }
 
@@ -392,10 +424,13 @@ window.__ModuleLoader__.load({
       versionStore,
     }) {
       const data = node.data
-      const metadata = editMetadataOf(data.source)
-      const root = metadata?.rootMessageId ?? data.messageId ?? ''
-      const ownVersion = metadata?.version ?? 1
-      const chain = useEditChain(useChat, root)
+      const chain = useEditChain(useChat, {
+        seq: data.seq,
+        isEdit: node.kind === PROMPT_EDIT_KIND,
+        messageId: data.messageId ?? String(data.seq),
+      })
+      const root = chain.root
+      const ownVersion = chain.ownVersion
       const versionState = useSyncExternalStore(
         versionStore.subscribe,
         versionStore.getSnapshot,
@@ -719,11 +754,17 @@ window.__ModuleLoader__.load({
         })
 
         ctx.slots.inject('conversation.chat.commandview', () => {
-          return ctx.slots.register({
-            name: 'conversation.chat.commandview',
-            key: 'btw',
-            locale: NS,
-          }, BtwCommandView)
+          return [
+            ctx.slots.register({
+              name: 'conversation.chat.commandview',
+              key: 'btw',
+              locale: NS,
+            }, BtwCommandView),
+            ctx.slots.register({
+              name: 'conversation.chat.commandview',
+              key: 'rewind',
+            }, () => null),
+          ]
         })
       },
     }
