@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const zh = {
       'edit.action': '编辑并重发',
       'edit.title': '编辑这条消息并重新发送',
-      'edit.description': '保存后会替换这条消息以及它之后的所有对话，并停止当前正在运行的回复。原始日志仍会保留，但不会再进入模型上下文。',
+      'edit.description': '保存后会停止当前回复，清空待发送与 steering 消息，并替换这条消息以及它之后的所有对话。原始日志仍会保留，但不会再进入模型上下文。',
       'edit.cancel': '取消',
       'edit.submit': '保存并重发',
       'edit.saving': '正在重发…',
@@ -26,11 +26,17 @@ window.__ModuleLoader__.load({
       'edit.copied': '已复制',
       'edit.time': '消息时间',
       'edit.attachmentsOnly': '这条消息只包含附件，可以留空文本并重发。',
+      'btw.title': '旁支提问',
+      'btw.thinking': '正在结合当前上下文回答…',
+      'btw.failed': '旁支提问失败',
+      'btw.question': '问题',
+      'btw.copy': '复制回答',
+      'btw.copied': '已复制回答',
     }
     const en = {
       'edit.action': 'Edit & resend',
       'edit.title': 'Edit and resend this message',
-      'edit.description': 'Saving replaces this message and every later exchange in the model context, and stops the current response. The original log is retained but will no longer drive the conversation.',
+      'edit.description': 'Saving stops the current response, clears queued and steering messages, and replaces this message and every later exchange in the model context. The original log is retained but will no longer drive the conversation.',
       'edit.cancel': 'Cancel',
       'edit.submit': 'Save & resend',
       'edit.saving': 'Resending…',
@@ -40,12 +46,17 @@ window.__ModuleLoader__.load({
       'edit.copied': 'Copied',
       'edit.time': 'Message time',
       'edit.attachmentsOnly': 'This message contains only attachments. You can leave the text empty and resend.',
+      'btw.title': 'Side question',
+      'btw.thinking': 'Answering from the current context…',
+      'btw.failed': 'Side question failed',
+      'btw.question': 'Question',
+      'btw.copy': 'Copy answer',
+      'btw.copied': 'Answer copied',
     }
 
     const STYLE = `
-      .oe-user-row { display:flex; flex-direction:column; align-items:flex-end; gap:4px; width:100%; min-width:0; }
+      .oe-user-row { display:flex; flex-direction:column; align-items:flex-end; gap:4px; min-width:0; }
       .oe-user-before { align-self:stretch; min-width:0; }
-      .oe-user-content { align-self:flex-end; max-width:100%; min-width:0; }
       .oe-user-actions { display:flex; align-items:center; justify-content:flex-end; gap:4px; min-height:24px; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:18px; }
       .oe-user-time { white-space:nowrap; }
       @media (hover: hover) {
@@ -53,7 +64,7 @@ window.__ModuleLoader__.load({
         :is([data-chat-flow-kind='user'], [data-chat-flow-kind='steering']):has(~ :is([data-chat-flow-kind='user'], [data-chat-flow-kind='steering'])):hover .oe-user-actions,
         :is([data-chat-flow-kind='user'], [data-chat-flow-kind='steering']):has(~ :is([data-chat-flow-kind='user'], [data-chat-flow-kind='steering'])):focus-within .oe-user-actions { opacity:1; }
       }
-      .oe-action { appearance:none; border:0; border-radius:4px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; font:inherit; line-height:18px; padding:2px 5px; }
+      .oe-action { appearance:none; border:0; border-radius:4px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; font:inherit; line-height:18px; min-height:28px; min-width:28px; padding:5px 6px; }
       .oe-action:hover { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
       .oe-action:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
       .oe-modal-backdrop { position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:24px; background:color-mix(in srgb, var(--dsw-alias-bg-base) 72%, transparent); }
@@ -70,6 +81,17 @@ window.__ModuleLoader__.load({
       .oe-button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
       .oe-button-primary { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); }
       .oe-button:disabled { cursor:default; opacity:0.55; }
+      .oe-visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+      .oe-btw { margin:8px 0; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); padding:12px 14px; }
+      .oe-btw-head { display:flex; align-items:center; gap:8px; min-width:0; }
+      .oe-btw-title { font-size:13px; line-height:20px; font-weight:600; }
+      .oe-btw-badge { border:1px solid var(--dsw-alias-border-l2); border-radius:999px; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:18px; padding:0 7px; }
+      .oe-btw-state { margin-left:auto; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:18px; }
+      .oe-btw-question-label { margin-top:10px; color:var(--dsw-alias-label-secondary); font-size:11px; font-weight:600; line-height:16px; text-transform:uppercase; }
+      .oe-btw-question { margin:8px 0 0; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:18px; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .oe-btw-answer { margin:10px 0 0; font-size:14px; line-height:22px; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .oe-btw-answer[data-error] { color:var(--dsw-alias-state-error-primary); }
+      .oe-btw-actions { display:flex; justify-content:flex-end; margin-top:8px; }
       @media (max-width: 640px) {
         .oe-modal-backdrop { align-items:flex-end; padding:0; }
         .oe-modal { width:100%; max-height:90vh; border-radius:8px 8px 0 0; padding:16px; }
@@ -96,7 +118,6 @@ window.__ModuleLoader__.load({
             request: {
               sessionId,
               messageId: node.data.messageId,
-              originalText: text,
               text,
               hasAttachments: node.data.content.some(block => block?.type === 'image' || block?.type === 'file'),
             },
@@ -133,7 +154,7 @@ window.__ModuleLoader__.load({
         .join('')
     }
 
-    function contentData(content, inputFacts) {
+    function contentData(content, referenceLabels, skillNames) {
       const texts = []
       const attachments = []
       const extraBlocks = []
@@ -148,10 +169,28 @@ window.__ModuleLoader__.load({
           extraBlocks.push(block)
         }
       }
-      return {
-        content: { text: texts.join(''), attachments, extraBlocks, ...inputFacts },
-        facts: inputFacts,
+      const facts = {
+        ...(referenceLabels === undefined ? {} : { sessionLabels: referenceLabels }),
+        ...(skillNames === undefined ? {} : { skillNames }),
       }
+      return {
+        content: {
+          text: texts.join(''),
+          attachments,
+          extraBlocks,
+          ...(referenceLabels === undefined ? {} : { referenceLabels }),
+        },
+        facts,
+      }
+    }
+
+    function messageClock(time) {
+      const date = new Date(time)
+      const now = new Date()
+      const clock = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      return date.toDateString() === now.toDateString()
+        ? clock
+        : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${clock}`
     }
 
     function UserNodeView({
@@ -163,39 +202,48 @@ window.__ModuleLoader__.load({
       openEditor,
     }) {
       const [copied, setCopied] = useState(false)
+      const copiedTimer = useRef(null)
       const data = node.data
-      const prepared = useMemo(() => contentData(data.content, {
-        ...(data.referenceLabels === undefined ? {} : { sessionLabels: data.referenceLabels }),
-        ...(data.skillNames === undefined ? {} : { skillNames: data.skillNames }),
-      }), [data.content, data.referenceLabels, data.skillNames])
+      const prepared = useMemo(
+        () => contentData(data.content, data.referenceLabels, data.skillNames),
+        [data.content, data.referenceLabels, data.skillNames],
+      )
+      useEffect(() => () => { clearTimeout(copiedTimer.current) }, [])
       const text = prepared.content.text
       const canEdit = typeof data.messageId === 'string' && data.source?.kind === 'user'
       const copy = async () => {
         try {
           await navigator.clipboard.writeText(text)
           setCopied(true)
-          window.setTimeout(() => { setCopied(false) }, 1600)
+          clearTimeout(copiedTimer.current)
+          copiedTimer.current = window.setTimeout(() => { setCopied(false) }, 1600)
         } catch {
           setCopied(false)
         }
       }
-      const time = new Date(data.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      const time = messageClock(data.time)
       return h(Fragment, null,
-        h('div', { className: 'oe-user-row' },
-          h('div', { className: 'oe-user-before' },
+        h('div', {
+          className: 'oe-user-row',
+          'data-chat-steering-batch': node.kind === 'steering' && data.batchStart === true ? 'start' : undefined,
+        },
+          typeof renderSlotChain === 'function' && h('div', { className: 'oe-user-before' },
             renderSlotChain('conversation.chat.user.before', {
               source: data.source,
-              kind: 'user',
+              kind: node.kind,
             }, { fallback: null })),
-          h('div', { className: 'oe-user-content' },
-            renderFactorySlot('conversation.chat.user.content', {
-              content: prepared.content,
-              loadImage,
-              facts: prepared.facts,
-              interactive: true,
-            })),
+          renderFactorySlot('conversation.chat.user.content', {
+            content: prepared.content,
+            loadImage,
+            facts: prepared.facts,
+            interactive: true,
+          }),
           h('div', { className: 'oe-user-actions' },
-            h('time', { className: 'oe-user-time', dateTime: new Date(data.time).toISOString() }, time),
+            h('time', {
+              className: 'oe-user-time',
+              dateTime: new Date(data.time).toISOString(),
+              title: t('edit.time'),
+            }, time),
             h('button', {
               type: 'button',
               className: 'oe-action',
@@ -225,7 +273,8 @@ window.__ModuleLoader__.load({
         })
         return () => {
           cancelAnimationFrame(frame)
-          if (active instanceof HTMLElement) active.focus()
+          if (active instanceof HTMLElement && active.isConnected) active.focus()
+          else document.querySelector('[contenteditable="true"]')?.focus()
         }
       }, [open, request?.messageId])
       useEffect(() => {
@@ -290,7 +339,9 @@ window.__ModuleLoader__.load({
         },
         h('h2', { id: 'oe-edit-title', className: 'oe-modal-title' }, t('edit.title')),
         h('p', { id: 'oe-edit-description', className: 'oe-modal-description' }, t('edit.description')),
+        h('label', { htmlFor: 'oe-edit-prompt', className: 'oe-visually-hidden' }, t('edit.placeholder')),
         h('textarea', {
+          id: 'oe-edit-prompt',
           ref: input,
           className: 'oe-editor',
           value: request.text,
@@ -319,6 +370,55 @@ window.__ModuleLoader__.load({
           }, state.status === 'saving' ? t('edit.saving') : t('edit.submit'))))))
     }
 
+    function BtwCommandView({ node, t }) {
+      const [copied, setCopied] = useState(false)
+      const copiedTimer = useRef(null)
+      const outcome = node.outcome
+      const successText = outcome?.kind === 'success' ? outcome.text ?? '' : ''
+      const prefix = /^BTW \(([^)]+)\)\n\n/u.exec(successText)
+      const answer = prefix === null ? successText : successText.slice(prefix[0].length)
+      const error = outcome?.kind === 'error'
+      const state = outcome === null ? t('btw.thinking') : error ? t('btw.failed') : undefined
+      const copyText = error ? outcome.text ?? '' : answer
+      useEffect(() => () => { clearTimeout(copiedTimer.current) }, [])
+      const copy = async () => {
+        try {
+          await navigator.clipboard.writeText(copyText)
+          setCopied(true)
+          clearTimeout(copiedTimer.current)
+          copiedTimer.current = window.setTimeout(() => { setCopied(false) }, 1600)
+        } catch {
+          setCopied(false)
+        }
+      }
+      return h(Fragment, null,
+        h('section', { className: 'oe-btw', 'aria-label': t('btw.title') },
+          h('div', { className: 'oe-btw-head' },
+            h('span', { className: 'oe-btw-title' }, 'BTW'),
+            prefix === null ? null : h('span', { className: 'oe-btw-badge' }, prefix[1]),
+            state === undefined ? null : h('span', { className: 'oe-btw-state', role: 'status' }, state)),
+          node.args === null || node.args.trim() === ''
+            ? null
+            : h(Fragment, null,
+              h('div', { className: 'oe-btw-question-label' }, t('btw.question')),
+              h('p', { className: 'oe-btw-question' }, node.args.trim())),
+          outcome === null
+            ? null
+            : h('p', {
+              className: 'oe-btw-answer',
+              'data-error': error || undefined,
+            }, copyText),
+          outcome?.kind === 'success'
+            ? h('div', { className: 'oe-btw-actions' },
+              h('button', {
+                type: 'button',
+                className: 'oe-action',
+                onClick: copy,
+                'aria-label': copied ? t('btw.copied') : t('btw.copy'),
+              }, copied ? t('btw.copied') : t('btw.copy')))
+            : null))
+    }
+
     return {
       inject: ['slots', 'locale', 'remote', 'remote.commands'],
       apply(ctx) {
@@ -333,17 +433,36 @@ window.__ModuleLoader__.load({
         })
 
         ctx.slots.inject('conversation.chat.node', () => {
+          return [
+            ctx.slots.register({
+              name: 'conversation.chat.node',
+              key: 'user',
+              locale: NS,
+              children: {
+                'conversation.chat.user.before': { kind: 'chain', scope: 'session' },
+              },
+              inject: sessionId => ({
+                openEditor: node => { store.open(sessionId, node) },
+              }),
+            }, UserNodeView),
+            ctx.slots.register({
+              name: 'conversation.chat.node',
+              key: 'steering',
+              locale: NS,
+              inject: sessionId => ({
+                openEditor: node => { store.open(sessionId, node) },
+                renderSlotChain: () => null,
+              }),
+            }, UserNodeView),
+          ]
+        })
+
+        ctx.slots.inject('conversation.chat.commandview', () => {
           return ctx.slots.register({
-            name: 'conversation.chat.node',
-            key: 'user',
+            name: 'conversation.chat.commandview',
+            key: 'btw',
             locale: NS,
-            children: {
-              'conversation.chat.user.before': { kind: 'chain', scope: 'session' },
-            },
-            inject: sessionId => ({
-              openEditor: node => { store.open(sessionId, node) },
-            }),
-          }, UserNodeView)
+          }, BtwCommandView)
         })
 
         ctx.slots.inject('shell.overlay', () => {

@@ -22,6 +22,28 @@ test('registers a Client module with the package identity and required services'
   assert.ok(plugin.inject.includes('remote.commands'))
   assert.equal(typeof plugin.apply, 'function')
 
+  const injections = []
+  const ctx = {
+    effect(callback) { return callback() },
+    locale: {
+      register() { return () => {} },
+    },
+    slots: {
+      inject(key, callback) {
+        injections.push({ key, registrations: callback() })
+        return () => {}
+      },
+      register(options) { return options },
+    },
+    remote: { commands: { execute: async () => ({ ok: true, value: {} }) } },
+  }
+  plugin.apply(ctx)
+  const chat = injections.find(entry => entry.key === 'conversation.chat.node').registrations
+  assert.deepEqual(chat.map(reg => reg.key), ['user', 'steering'])
+  const commandView = injections.find(entry => entry.key === 'conversation.chat.commandview')
+  assert.equal(commandView.registrations.key, 'btw')
+  assert.ok(injections.some(entry => entry.key === 'shell.overlay'))
+
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(loaded.id, manifest.name)
   assert.equal(manifest.dsh.client.platform, 'web')
