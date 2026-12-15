@@ -1,0 +1,3 @@
+- insert:
+    - id: operation-enhance
+      name: '@local/dsh-operation-enhance'

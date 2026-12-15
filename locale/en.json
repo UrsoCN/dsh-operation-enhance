@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Operation enhance",
+    "description": "Edit and resend any earlier user message in the current conversation. Use /btw during or between turns to ask a side question with the current context and independent reasoning effort."
+  }
+}

@@ -1,0 +1,193 @@
+/** Pure parsing and request-shaping helpers for the operation-enhance Host plugin. */
+
+const STANDARD_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh']
+
+/**
+ * Validate the small configuration surface read by this bundle.
+ * @param {unknown} input raw Loader row configuration.
+ * @returns {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined}} normalized values.
+ */
+export function normalizeConfig(input) {
+  if (input === undefined) input = {}
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new TypeError('operation-enhance config must be an object')
+  }
+  const effort = input.btwReasoningEffort === undefined ? 'low' : input.btwReasoningEffort
+  if (effort !== null && (typeof effort !== 'string' || effort.trim() === '')) {
+    throw new TypeError('operation-enhance config.btwReasoningEffort must be a non-empty string or null')
+  }
+  const maxTokens = input.btwMaxOutputTokens
+  if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens <= 0)) {
+    throw new TypeError('operation-enhance config.btwMaxOutputTokens must be a positive safe integer')
+  }
+  return {
+    btwReasoningEffort: effort === null ? null : effort.trim(),
+    btwMaxOutputTokens: maxTokens,
+  }
+}
+
+/**
+ * Parse `/btw [--effort <id>] <question>`.
+ * @param {string} rawInput command text after `/btw`.
+ * @returns {{question: string, requestedEffort: string | undefined}} parsed request.
+ */
+export function parseBtwInput(rawInput) {
+  let text = rawInput.trim()
+  let requestedEffort
+  const flag = /^--effort(?:=|\s+)(\S+)(?:\s+|$)/u.exec(text)
+  if (flag !== null) {
+    requestedEffort = flag[1]
+    text = text.slice(flag[0].length).trim()
+  }
+  return { question: text, requestedEffort }
+}
+
+/**
+ * Parse the opaque payload sent by the message editor.
+ * @param {string} rawInput JSON payload after `/rewind`.
+ * @returns {{messageId: string, text: string}} validated editor payload.
+ */
+export function parseRewindInput(rawInput) {
+  let value
+  try {
+    value = JSON.parse(rawInput.trim())
+  } catch {
+    throw new TypeError('The edit request is malformed.')
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('The edit request is malformed.')
+  }
+  if (typeof value.messageId !== 'string' || value.messageId === '') {
+    throw new TypeError('The message to edit is missing.')
+  }
+  if (typeof value.text !== 'string') {
+    throw new TypeError('The replacement prompt must be text.')
+  }
+  return { messageId: value.messageId, text: value.text }
+}
+
+/**
+ * Replace every text block while preserving images and files carried by the prompt.
+ * @param {readonly unknown[]} originalContent durable message content.
+ * @param {string} text replacement prompt text.
+ * @returns {readonly unknown[]} replacement blocks.
+ */
+export function buildEditedContent(originalContent, text) {
+  if (!Array.isArray(originalContent)) throw new TypeError('The selected message has invalid content.')
+  const nonText = originalContent.filter(block => (
+    typeof block !== 'object' || block === null || block.type !== 'text'
+  ))
+  if (text === '') return nonText
+  return [{ type: 'text', text }, ...nonText]
+}
+
+/**
+ * Pick the closest supported effort to the requested value.
+ * @param {readonly {id: string}[] | undefined} efforts model-advertised efforts.
+ * @param {string | null} requested requested effort, or null to disable an override.
+ * @returns {{effort: string | null, note: string | undefined}} selected effort and a user-visible fallback note.
+ */
+export function chooseReasoningEffort(efforts, requested) {
+  if (requested === null) return { effort: null, note: undefined }
+  if (!Array.isArray(efforts) || efforts.length === 0) {
+    return {
+      effort: null,
+      note: 'This model does not expose adjustable reasoning, so BTW used its default.',
+    }
+  }
+  const normalized = requested.toLowerCase()
+  const exact = efforts.find(item => item.id.toLowerCase() === normalized)
+  if (exact !== undefined) return { effort: exact.id, note: undefined }
+
+  const requestedRank = standardRank(normalized)
+  let selected = efforts[0]
+  let selectedDistance = Number.POSITIVE_INFINITY
+  for (const item of efforts) {
+    const rank = standardRank(item.id.toLowerCase())
+    const distance = requestedRank === undefined || rank === undefined
+      ? Number.POSITIVE_INFINITY
+      : Math.abs(requestedRank - rank)
+    if (distance < selectedDistance) {
+      selected = item
+      selectedDistance = distance
+    }
+  }
+  return {
+    effort: selected.id,
+    note: `Requested reasoning "${requested}" is unavailable; BTW used "${selected.id}".`,
+  }
+}
+
+/** Translate a known effort to its natural numeric order. */
+function standardRank(effort) {
+  const index = STANDARD_EFFORT_ORDER.indexOf(effort)
+  return index === -1 ? undefined : index
+}
+
+/**
+ * Build the ephemeral user turn that frames a side question without altering the Session log.
+ * @param {string} question side question.
+ * @returns {{role: 'user', content: {type: 'text', text: string}[]}} request input.
+ */
+export function btwRequestMessage(question) {
+  return {
+    role: 'user',
+    content: [{
+      type: 'text',
+      text: [
+        'This is a side question about the conversation so far. Answer it directly from the available context.',
+        'Do not continue, replace, or modify the main task. Do not call tools. If the context is insufficient, say what is missing.',
+        '',
+        question,
+      ].join('\n'),
+    }],
+  }
+}
+
+/**
+ * Extract the answer text from a model stream while ignoring reasoning blocks.
+ * @param {AsyncIterable<unknown>} stream model chunks.
+ * @returns {Promise<{text: string, failure: string | undefined}>} answer and terminal failure.
+ */
+export async function collectBtwAnswer(stream) {
+  let deltaText = ''
+  let blockText = ''
+  let failure
+  for await (const raw of stream) {
+    if (typeof raw !== 'object' || raw === null) continue
+    if (raw.type === 'text-delta' && typeof raw.text === 'string') deltaText += raw.text
+    if (raw.type === 'block-end' && raw.block?.type === 'text' && typeof raw.block.text === 'string') {
+      blockText += raw.block.text
+    }
+    if (raw.type === 'finish' && raw.reason?.kind === 'error') {
+      failure = raw.reason.failure?.message ?? 'The model request failed.'
+    }
+    if (raw.type === 'finish' && raw.reason?.kind === 'aborted') {
+      failure = raw.reason.failure?.message ?? 'The BTW request was stopped.'
+    }
+  }
+  return { text: blockText === '' ? deltaText.trim() : blockText.trim(), failure }
+}
+
+/**
+ * Find the active user prompt and its inclusive surface tail.
+ * @param {{surface: {nodes: readonly number[]}, snapshotEvents(from?: number, to?: number): readonly unknown[]}} session live Session.
+ * @param {string} messageId durable user message identity.
+ * @returns {{targetSeq: number, tailSeq: number, shadowedSeqs: number[], event: any} | undefined} active target.
+ */
+export function findActiveUserPrompt(session, messageId) {
+  const nodes = [...session.surface.nodes]
+  for (let index = nodes.length - 1; index >= 0; index--) {
+    const seq = nodes[index]
+    const event = session.snapshotEvents(seq, seq + 1)[0]
+    if (event?.type !== 'user/message' || event.data?.id !== messageId) continue
+    if (event.data.source?.kind !== 'user') return undefined
+    return {
+      targetSeq: seq,
+      tailSeq: nodes.at(-1),
+      shadowedSeqs: nodes.slice(index),
+      event,
+    }
+  }
+  return undefined
+}

@@ -1,0 +1,169 @@
+/** Host half: durable prompt rewind and context-aware side questions for DSH Web. */
+
+import { randomUUID } from 'node:crypto'
+import {
+  btwRequestMessage,
+  buildEditedContent,
+  chooseReasoningEffort,
+  collectBtwAnswer,
+  findActiveUserPrompt,
+  normalizeConfig,
+  parseBtwInput,
+  parseRewindInput,
+} from './host-logic.js'
+
+export const name = 'operation-enhance'
+export const inject = ['commands', 'llm', 'sessions']
+
+const REWIND_USAGE = 'Open a user message in the conversation and choose Edit & resend.'
+const BTW_USAGE = 'Usage: /btw [--effort <id>] <question>'
+
+/**
+ * Register the Host commands shared by the Web editor and the `/btw` composer command.
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
+ * @param {unknown} rawConfig Loader row configuration.
+ */
+export function apply(ctx, rawConfig) {
+  const config = normalizeConfig(rawConfig)
+
+  ctx.effect(() => ctx.commands.register({
+    name: 'rewind',
+    description: 'Edit a user message and regenerate the conversation from that point',
+    recordInput: false,
+    handler: invocation => rewindPrompt(ctx, invocation),
+  }), 'operation-enhance: rewind command')
+
+  ctx.effect(() => ctx.commands.register({
+    name: 'btw',
+    description: 'Ask a side question with the current context and independent reasoning effort',
+    input: { hint: '[--effort <id>] <question>' },
+    handler: invocation => askBtw(ctx, config, invocation),
+  }), 'operation-enhance: btw command')
+}
+
+/**
+ * Replace one active user prompt and every later surface node, then start a fresh turn.
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
+ * @param {import('@deepseek-ai/dsh-commands').CommandInvocation} invocation command invocation.
+ * @returns {Promise<import('@deepseek-ai/dsh-commands').CommandResult>} command outcome.
+ */
+async function rewindPrompt(ctx, invocation) {
+  let request
+  try {
+    request = parseRewindInput(invocation.rawInput)
+  } catch (error) {
+    return { kind: 'error', text: `${messageOf(error)}\n${REWIND_USAGE}` }
+  }
+
+  const agent = invocation.agent
+  const session = agent.session
+  try {
+    if (agent.status === 'running') {
+      agent.cancel({ kind: 'user' })
+      await agent.whenIdle()
+    }
+
+    const target = findActiveUserPrompt(session, request.messageId)
+    if (target === undefined) {
+      return {
+        kind: 'error',
+        text: 'That message is no longer an active user prompt. Open the conversation and choose another message to edit.',
+      }
+    }
+
+    const content = buildEditedContent(target.event.data.content, request.text)
+    const hasAttachments = target.event.data.content.some(block => (
+      typeof block === 'object' && block !== null && (block.type === 'image' || block.type === 'file')
+    ))
+    if (request.text.trim() === '' && !hasAttachments) {
+      return { kind: 'error', text: 'A prompt needs text or at least one attachment.' }
+    }
+
+    session.append('user/message', {
+      id: randomUUID(),
+      role: 'user',
+      content,
+      source: { kind: 'user' },
+    }, {
+      surfaceOp: { op: 'replace', startSeq: target.targetSeq, endSeq: target.tailSeq },
+      sourceEventSeqs: target.shadowedSeqs,
+    })
+    await ctx.sessions.flush(session)
+
+    agent.followup({
+      id: randomUUID(),
+      role: 'user',
+      content: [],
+      source: { kind: 'user' },
+    })
+    return {
+      kind: 'success',
+      text: 'Prompt replaced. Regenerating the conversation from the edited message.',
+    }
+  } catch (error) {
+    return { kind: 'error', text: `Could not edit the prompt: ${messageOf(error)}` }
+  }
+}
+
+/**
+ * Answer a side question against the current Session history without waking or steering its Agent.
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
+ * @param {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined}} config normalized plugin config.
+ * @param {import('@deepseek-ai/dsh-commands').CommandInvocation} invocation command invocation.
+ * @returns {Promise<import('@deepseek-ai/dsh-commands').CommandResult>} answer or failure.
+ */
+async function askBtw(ctx, config, invocation) {
+  const parsed = parseBtwInput(invocation.rawInput)
+  if (parsed.question === '') return { kind: 'error', text: BTW_USAGE }
+
+  const selection = invocation.agent.model.current()
+  if (selection === undefined) {
+    return { kind: 'error', text: 'Choose a model for this conversation before using /btw.' }
+  }
+
+  try {
+    const info = await ctx.llm.resolveModelInfo(
+      selection.provider,
+      selection.model,
+      invocation.signal,
+    )
+    const requested = parsed.requestedEffort ?? config.btwReasoningEffort
+    const chosen = chooseReasoningEffort(info.reasoning?.efforts, requested)
+    const history = invocation.agent.session.deriveMessages()
+    const answer = await collectBtwAnswer(ctx.llm.stream({
+      provider: selection.provider,
+      model: selection.model,
+      ...chosen.effort === null ? {} : { reasoningEffort: chosen.effort },
+      ...config.btwMaxOutputTokens === undefined ? {} : { maxTokens: config.btwMaxOutputTokens },
+      messages: [...history, btwRequestMessage(parsed.question)],
+      toolHistory: invocation.agent.session.toolHistory(),
+      sessionId: invocation.agent.id,
+      signal: invocation.signal,
+      purpose: 'btw',
+    }))
+
+    if (answer.failure !== undefined) {
+      return { kind: 'error', text: `BTW failed: ${answer.failure}` }
+    }
+    if (answer.text === '') {
+      return { kind: 'error', text: 'BTW returned no text answer.' }
+    }
+    const route = chosen.effort === null ? 'default reasoning' : `${chosen.effort} reasoning`
+    const prefix = `BTW (${route})`
+    return {
+      kind: 'success',
+      text: chosen.note === undefined
+        ? `${prefix}\n\n${answer.text}`
+        : `${prefix}\n\n${chosen.note}\n\n${answer.text}`,
+    }
+  } catch (error) {
+    if (invocation.signal.aborted) return { kind: 'error', text: 'BTW was stopped.' }
+    return { kind: 'error', text: `BTW failed: ${messageOf(error)}` }
+  }
+}
+
+/** Convert arbitrary errors to a bounded one-line command message. */
+function messageOf(error) {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.length <= 800 ? message : `${message.slice(0, 799)}…`
+}
