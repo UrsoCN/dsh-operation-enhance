@@ -744,8 +744,9 @@ window.__ModuleLoader__.load({
           return result.value.result.kind === 'error' ? result.value.result.text : undefined
         }
         const tabs = ctx.get('sidebarRightTabs')
+        let sidebarReady = tabs !== undefined
         const openBtw = () => {
-          if (tabs === undefined) return
+          if (!sidebarReady) return
           ctx.get('sidebarRight')?.openTab(BTW_TAB_KIND)
         }
         if (tabs !== undefined) {
@@ -757,6 +758,27 @@ window.__ModuleLoader__.load({
           }), 'operation-enhance: BTW sidebar tab')
           ctx.on('command/executed', (_sessionId, commandName) => {
             if (commandName === 'btw') openBtw()
+          })
+        } else {
+          ctx.inject(['sidebarRightTabs'], scope => {
+            const t = ctx.locale.bind(NS)
+            scope.effect(() => {
+              sidebarReady = true
+              return scope.sidebarRightTabs.register({
+                id: BTW_TAB_ID,
+                kind: BTW_TAB_KIND,
+                title: () => t('btw.sidebarTitle'),
+              })
+            }, 'operation-enhance: BTW sidebar tab')
+            scope.effect(() => {
+              const dispose = scope.on('command/executed', (_sessionId, commandName) => {
+                if (commandName === 'btw') openBtw()
+              })
+              return () => {
+                sidebarReady = false
+                dispose()
+              }
+            }, 'operation-enhance: BTW auto-open')
           })
         }
 
