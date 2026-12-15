@@ -7,6 +7,7 @@
 - [x] Render replacement prompts as visible versioned bubbles and collapse superseded replies.
 - [x] Verify multi-edit model context and native Session replay compatibility.
 - [x] Audit native speed, token, cache-hit, and context-usage accounting under editing and `/btw`.
+- [x] Add persistent consecutive-BTW history, max-token continuation, and right-sidebar presentation.
+- [ ] Verify the refreshed Web Client revision switching, inline rendering, and `/btw` sidebar in a browser.
 - [x] Install in the running DSH Web profile and exercise real Session surface replacement.
-- [ ] Verify the refreshed Web Client revision switching, inline rendering, and `/btw` flow in a browser.
 - [x] Run required post-implementation code review.
