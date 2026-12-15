@@ -4,14 +4,17 @@ import {
   btwContinuationMessage,
   btwHistoryMessages,
   btwRequestMessage,
+  btwSubagentLabel,
   buildEditedContent,
   chooseReasoningEffort,
   collectBtwAnswer,
   editMetadataOf,
   findActiveUserPrompt,
+  formatBtwSubagentResult,
   nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
+  parseBtwSubagentChildId,
   parseRewindInput,
 } from '../host-logic.js'
 
@@ -111,7 +114,14 @@ test('collects a terminal model failure', async () => {
 test('collects prior successful BTW exchanges without touching model context', () => {
   const messages = btwHistoryMessages([
     { type: 'command/run', data: { commandId: 'c1', name: 'btw', args: ' first question ' } },
-    { type: 'command/done', data: { commandId: 'c1', kind: 'success', text: 'BTW (low reasoning)\n\nfirst answer' } },
+    {
+      type: 'command/done',
+      data: {
+        commandId: 'c1',
+        kind: 'success',
+        text: 'BTW (default reasoning)\n\nThis model does not expose adjustable reasoning, so BTW used its default.\n\nfirst answer\n\n[BTW output is still truncated after 2 continuations.]',
+      },
+    },
     { type: 'command/run', data: { commandId: 'c2', name: 'btw', args: ' failed question ' } },
     { type: 'command/done', data: { commandId: 'c2', kind: 'error', text: 'failed' } },
   ])
@@ -128,22 +138,37 @@ test('frames BTW as a no-tools side question', () => {
   assert.match(message.content[0].text, /side question/)
   assert.match(message.content[0].text, /Do not call tools/)
   assert.match(message.content[0].text, /Why this API\?/)
+  assert.equal(btwSubagentLabel('  Why   this API?  '), 'BTW: Why this API?')
+  const formatted = formatBtwSubagentResult('child-123', 'low reasoning', undefined)
+  assert.equal(parseBtwSubagentChildId(formatted), 'child-123')
+  assert.equal(parseBtwSubagentChildId('BTW (low reasoning)\n\nplain answer'), undefined)
 })
 
 test('builds and reads durable prompt revision metadata', () => {
   const first = nextEditMetadata({ kind: 'user' }, 'message-1')
   assert.deepEqual(first, {
+    schemaVersion: 1,
     targetMessageId: 'message-1',
     rootMessageId: 'message-1',
     version: 2,
   })
   assert.deepEqual(editMetadataOf({ kind: 'user', operationEnhance: first }), first)
+  assert.deepEqual(editMetadataOf({
+    kind: 'user',
+    operationEnhance: {
+      targetMessageId: 'message-1',
+      rootMessageId: 'message-1',
+      version: 2,
+    },
+  }), first)
   assert.deepEqual(nextEditMetadata({ operationEnhance: first }, 'message-2'), {
+    schemaVersion: 1,
     targetMessageId: 'message-2',
     rootMessageId: 'message-1',
     version: 3,
   })
   assert.equal(editMetadataOf({ kind: 'user', operationEnhance: { ...first, version: 1 } }), undefined)
+  assert.equal(editMetadataOf({ kind: 'user', operationEnhance: { ...first, schemaVersion: 0 } }), undefined)
 })
 
 test('finds an active human prompt and includes the full surface tail', () => {

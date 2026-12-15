@@ -25,6 +25,7 @@ test('registers a Client module with the package identity and required services'
   const definitions = []
   const tabTypes = []
   const openedTabs = []
+  const openedResources = []
   const listeners = new Map()
   const ctx = {
     effect(callback) { return callback() },
@@ -33,7 +34,9 @@ test('registers a Client module with the package identity and required services'
       return () => {}
     },
     get(name) {
-      return name === 'sidebarRightTabs' ? undefined : this[name]
+      if (name === 'sidebarRightTabs') return undefined
+      if (name === 'remote.commands') return this.remote.commands
+      return this[name]
     },
     on(name, callback) {
       listeners.set(name, callback)
@@ -50,7 +53,7 @@ test('registers a Client module with the package identity and required services'
       },
       register(options) { return options },
     },
-    remote: { commands: { execute: async () => ({ ok: true, value: {} }) } },
+    remote: { commands: { execute: async () => ({ ok: true, value: { result: { kind: 'success', text: 'ok' } } }) } },
     uiConversation: {
       events: {
         register(definition) {
@@ -67,6 +70,7 @@ test('registers a Client module with the package identity and required services'
     },
     sidebarRight: {
       openTab(kind) { openedTabs.push(kind) },
+      openResource(address, options) { openedResources.push({ address, options }) },
     },
   }
   plugin.apply(ctx)
@@ -76,6 +80,7 @@ test('registers a Client module with the package identity and required services'
   assert.equal(chat[0].children, undefined)
   assert.equal(chat[1].priority, -1)
   const userFace = chat[0].inject('session-1')
+  assert.equal(userFace.sessionId, 'session-1')
   assert.equal(typeof userFace.rewind, 'function')
   assert.equal(typeof userFace.formatClock, 'function')
   const commandViews = injections.find(entry => entry.key === 'conversation.chat.commandview').registrations
@@ -83,9 +88,19 @@ test('registers a Client module with the package identity and required services'
   assert.ok(injections.some(entry => entry.key === 'conversation.input.left'))
   const sidebarBody = injections.find(entry => entry.key === 'sidebar.right.pane.tab')
   assert.equal(sidebarBody.registrations.key, '@local/dsh-operation-enhance/btw')
+  const sidebarFace = sidebarBody.registrations.inject('session-1')
+  assert.equal(await sidebarFace.send('hello'), undefined)
   assert.equal(tabTypes[0].kind, 'operation-enhance-btw')
   listeners.get('command/executed')('session-1', 'btw', { kind: 'success' })
   assert.deepEqual(openedTabs, ['operation-enhance-btw'])
+  listeners.get('command/executed')('session-1', 'btw', {
+    kind: 'success',
+    text: 'BTW (low reasoning) [btw-session:child-42]',
+  })
+  assert.deepEqual(openedResources, [{
+    address: 'dsh-resource://subagentchat/session/child-42?parent=session-1&mode=continuable',
+    options: { kind: 'subagentchat', preferNewPane: true },
+  }])
   const overlays = injections.filter(entry => entry.key === 'shell.overlay')
   assert.deepEqual(overlays.map(entry => entry.registrations.id), ['operation-enhance.styles'])
 

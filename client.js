@@ -42,6 +42,7 @@ window.__ModuleLoader__.load({
       'btw.editQuestion': '将此问题放回输入框',
       'btw.placeholder': '输入 BTW 问题，或输入 /btw …',
       'btw.send': '发送 BTW 问题',
+      'btw.openThread': '点击打开独立 BTW 对话',
     }
     const en = {
       'edit.action': 'Edit & resend',
@@ -71,6 +72,7 @@ window.__ModuleLoader__.load({
       'btw.editQuestion': 'Put this question back in the input',
       'btw.placeholder': 'Ask a BTW question, or type /btw …',
       'btw.send': 'Send BTW question',
+      'btw.openThread': 'Open BTW conversation',
     }
 
     const STYLE = `
@@ -111,6 +113,10 @@ window.__ModuleLoader__.load({
       .oe-sidebar-empty { color:var(--dsw-alias-label-secondary); font-size:13px; line-height:20px; padding:16px 4px; }
       .oe-sidebar-thread { border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); padding:12px; }
       .oe-sidebar-thread[data-pending] { border-style:dashed; }
+      .oe-sidebar-thread[data-clickable] { cursor:pointer; transition:border-color 120ms ease, background 120ms ease; }
+      .oe-sidebar-thread[data-clickable]:hover { border-color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-layer-2); }
+      .oe-sidebar-thread[data-clickable]:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+      .oe-sidebar-open-hint { margin-top:8px; color:var(--dsw-alias-brand-primary); font-size:12px; line-height:18px; }
       .oe-sidebar-question { margin:0; font-size:14px; font-weight:600; line-height:21px; white-space:pre-wrap; overflow-wrap:anywhere; }
       .oe-sidebar-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:18px; }
       .oe-sidebar-question-actions { display:inline-flex; margin:-6px -6px -6px 0; }
@@ -307,43 +313,75 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function useEditChain(useChat, current) {
-      const signature = useChat(snapshot => {
-        const edits = new Map()
-        for (const node of snapshot?.nodes.values() ?? []) {
-          if (node.kind === PROMPT_EDIT_KIND) edits.set(node.data.seq, node.data)
-        }
-        const chainOf = edit => {
-          const chain = [edit]
-          const visited = new Set(chain.map(item => item.seq))
-          let cursor = edit
-          while (edits.has(cursor.editTargetSeq) && !visited.has(cursor.editTargetSeq)) {
-            cursor = edits.get(cursor.editTargetSeq)
-            visited.add(cursor.seq)
-            chain.push(cursor)
-          }
-          return { rootSeq: cursor.editTargetSeq, chain }
+    const editChainIndexCache = new WeakMap()
+
+    function getEditChainIndex(nodes) {
+      if (nodes === undefined || nodes === null) {
+        return { bySeq: new Map(), byRoot: new Map() }
+      }
+      const cached = editChainIndexCache.get(nodes)
+      if (cached !== undefined) return cached
+      const edits = new Map()
+      for (const node of nodes.values()) {
+        if (node.kind === PROMPT_EDIT_KIND) edits.set(node.data.seq, node.data)
+      }
+      const bySeq = new Map()
+      const byRoot = new Map()
+      const resolve = edit => {
+        const existing = bySeq.get(edit.seq)
+        if (existing !== undefined) return existing
+        const stack = []
+        const visiting = new Set()
+        let cursor = edit
+        while (cursor !== undefined && !bySeq.has(cursor.seq) && !visiting.has(cursor.seq)) {
+          visiting.add(cursor.seq)
+          stack.push(cursor)
+          cursor = edits.get(cursor.editTargetSeq)
         }
         let rootSeq
-        let ownVersion = 1
-        if (current.isEdit) {
-          const inspected = chainOf(current)
-          rootSeq = inspected.rootSeq
-          ownVersion = inspected.chain.length + 1
+        let baseVersion
+        if (cursor !== undefined && bySeq.has(cursor.seq)) {
+          const resolved = bySeq.get(cursor.seq)
+          rootSeq = resolved.rootSeq
+          baseVersion = resolved.version
         } else {
-          rootSeq = current.seq
+          const tail = stack.at(-1)
+          rootSeq = tail.editTargetSeq
+          baseVersion = 1
         }
-        let max = 1
-        let activeMessageId = current.messageId
-        for (const edit of edits.values()) {
-          const inspected = chainOf(edit)
-          if (inspected.rootSeq !== rootSeq) continue
-          const version = inspected.chain.length + 1
-          if (version > max) {
-            max = version
-            activeMessageId = edit.messageId
+        for (let index = stack.length - 1; index >= 0; index--) {
+          const item = stack[index]
+          baseVersion += 1
+          const entry = { rootSeq, version: baseVersion, messageId: item.messageId }
+          bySeq.set(item.seq, entry)
+          const currentMax = byRoot.get(rootSeq)
+          if (currentMax === undefined || entry.version > currentMax.max) {
+            byRoot.set(rootSeq, { max: entry.version, activeMessageId: entry.messageId })
           }
         }
+        return bySeq.get(edit.seq)
+      }
+      for (const edit of edits.values()) resolve(edit)
+      const index = { bySeq, byRoot }
+      editChainIndexCache.set(nodes, index)
+      return index
+    }
+
+    function useEditChain(useChat, current) {
+      const signature = useChat(snapshot => {
+        const index = getEditChainIndex(snapshot?.nodes)
+        let rootSeq = current.seq
+        let ownVersion = 1
+        if (current.isEdit) {
+          const own = index.bySeq.get(current.seq)
+          if (own !== undefined) {
+            rootSeq = own.rootSeq
+            ownVersion = own.version
+          }
+        }
+        const rootSummary = index.byRoot.get(rootSeq)
+        const max = rootSummary?.max ?? 1
+        const activeMessageId = rootSummary?.activeMessageId ?? current.messageId
         return `${rootSeq}\u0000${ownVersion}\u0000${max}\u0000${activeMessageId}`
       })
       const [rootSeq, ownVersion, max, activeMessageId] = signature.split('\u0000')
@@ -445,6 +483,7 @@ window.__ModuleLoader__.load({
 
     function UserNodeView({
       node,
+      sessionId,
       t,
       renderFactorySlot,
       renderSlotChain,
@@ -461,13 +500,14 @@ window.__ModuleLoader__.load({
         messageId: data.messageId ?? String(data.seq),
       })
       const root = chain.root
+      const storeKey = `${sessionId ?? ''}:${root}`
       const ownVersion = chain.ownVersion
       const versionState = useSyncExternalStore(
         versionStore.subscribe,
         versionStore.getSnapshot,
         versionStore.getSnapshot,
       )
-      const selectedVersion = versionState[root]?.selected ?? chain.max
+      const selectedVersion = versionState[storeKey]?.selected ?? chain.max
       const [editing, setEditing] = useState(false)
       const [draft, setDraft] = useState('')
       const [saving, setSaving] = useState(false)
@@ -493,8 +533,8 @@ window.__ModuleLoader__.load({
       const canSubmit = !saving && (draft.trim().length > 0 || prepared.content.attachments.length > 0)
 
       useEffect(() => {
-        if (root !== '') versionStore.observe(root, chain.max)
-      }, [chain.max, root, versionStore])
+        if (root !== '') versionStore.observe(storeKey, chain.max)
+      }, [chain.max, root, storeKey, versionStore])
       useEffect(() => () => { window.clearTimeout(copiedTimer.current) }, [])
       useLayoutEffect(() => {
         if (!editing) return
@@ -564,15 +604,16 @@ window.__ModuleLoader__.load({
         void submitEdit()
       }
 
+      const versionMarker = chain.max < 2 ? null : editMarker(root, ownVersion)
+      if (selectedVersion !== ownVersion) return versionMarker
       const versionUi = chain.max < 2
         ? null
         : h(Fragment, null,
           h('style', { 'data-operation-enhance-version': root },
             editVisibilityCss(root, chain.max, selectedVersion)),
-          editMarker(root, ownVersion))
-      if (selectedVersion !== ownVersion) return versionUi
+          versionMarker)
       const switcher = h(VersionSwitcher, {
-        root,
+        root: storeKey,
         max: chain.max,
         selected: selectedVersion,
         store: versionStore,
@@ -682,6 +723,19 @@ window.__ModuleLoader__.load({
       return String(text ?? '').replace(/^BTW \([^)]+\)\n\n/u, '')
     }
 
+    function parseBtwSubagentChildId(text) {
+      const match = /\[btw-session:([^\]\s]+)\]/u.exec(String(text ?? ''))
+      return match?.[1]
+    }
+
+    function btwSubagentAddress(parentSessionId, childSessionId) {
+      const query = new URLSearchParams({
+        parent: parentSessionId,
+        mode: 'continuable',
+      })
+      return `dsh-resource://subagentchat/session/${encodeURIComponent(childSessionId)}?${query}`
+    }
+
     function inlineMarkdown(text) {
       const result = []
       const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/gu
@@ -702,7 +756,7 @@ window.__ModuleLoader__.load({
         text.split(/\n{2,}/u).map((paragraph, index) => h('p', { key: index }, inlineMarkdown(paragraph))))
     }
 
-    function BtwSidebarBody({ source, send, t }) {
+    function BtwSidebarBody({ source, send, openChild, t }) {
       const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
       const [draft, setDraft] = useState('')
       const [pending, setPending] = useState()
@@ -761,24 +815,47 @@ window.__ModuleLoader__.load({
             : entries.map(node => {
               const question = btwQuestion(node.data.args)
               const outcome = node.data.outcome
+              const childId = outcome?.kind === 'success' ? parseBtwSubagentChildId(outcome.text) : undefined
+              const clickable = childId !== undefined && typeof openChild === 'function'
               const answer = outcome?.kind === 'success' ? btwAnswer(outcome.text) : ''
               const truncated = answer.includes('[BTW output is still truncated')
-              return h('section', { className: 'oe-sidebar-thread', key: node.key },
+              const open = () => { if (clickable) openChild(childId) }
+              return h('section', {
+                className: 'oe-sidebar-thread',
+                key: node.key,
+                'data-clickable': clickable ? '' : undefined,
+                role: clickable ? 'button' : undefined,
+                tabIndex: clickable ? 0 : undefined,
+                onClick: clickable ? open : undefined,
+                onKeyDown: clickable
+                  ? event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      open()
+                    }
+                  }
+                  : undefined,
+              },
                 h('div', { className: 'oe-sidebar-meta' },
                   'BTW',
                   h('span', { className: 'oe-sidebar-question-actions' },
                     h(IconButton, {
                       label: t('btw.editQuestion'),
-                      onClick: () => edit(question),
+                      onClick: event => {
+                        event.stopPropagation()
+                        edit(question)
+                      },
                     }, h(ProductIcon, { id: 'edit-outline-regular' })))),
                 h('p', { className: 'oe-sidebar-question' }, question),
                 outcome === null
                   ? h('div', { className: 'oe-sidebar-running', role: 'status' }, t('btw.thinking'))
                   : outcome.kind === 'error'
                     ? h('div', { className: 'oe-sidebar-error', role: 'alert' }, outcome.text ?? t('btw.failed'))
-                    : h(Fragment, null,
-                      h(BtwMarkdown, { text: answer }),
-                      truncated ? h('div', { className: 'oe-sidebar-error' }, t('btw.truncated')) : null))
+                    : clickable
+                      ? h('div', { className: 'oe-sidebar-open-hint' }, t('btw.openThread'))
+                      : h(Fragment, null,
+                        h(BtwMarkdown, { text: answer }),
+                        truncated ? h('div', { className: 'oe-sidebar-error' }, t('btw.truncated')) : null))
             }),
           pendingVisible
             ? h('section', { className: 'oe-sidebar-thread', 'data-pending': '' },
@@ -828,7 +905,7 @@ window.__ModuleLoader__.load({
           )
         }
         const rewind = sessionId => async (messageId, text) => {
-          const commands = ctx.get('remote')?.commands
+          const commands = ctx.get('remote.commands')
           if (commands === undefined) return 'The command service is unavailable.'
           const line = `/rewind ${JSON.stringify({ messageId, text })}`
           const result = await commands.execute(sessionId, line, [])
@@ -842,6 +919,21 @@ window.__ModuleLoader__.load({
           if (!sidebarReady) return
           ctx.get('sidebarRight')?.openTab(BTW_TAB_KIND)
         }
+        const openBtwSubagent = (parentSessionId, childSessionId) => {
+          const sidebar = ctx.get('sidebarRight')
+          if (typeof sidebar?.openResource !== 'function') return false
+          sidebar.openResource(btwSubagentAddress(parentSessionId, childSessionId), {
+            kind: 'subagentchat',
+            preferNewPane: true,
+          })
+          return true
+        }
+        const handleBtwExecuted = (sessionId, commandName, result) => {
+          if (commandName !== 'btw') return
+          const childId = parseBtwSubagentChildId(result?.text)
+          if (childId !== undefined && openBtwSubagent(sessionId, childId)) return
+          openBtw()
+        }
         if (tabs !== undefined) {
           const t = ctx.locale.bind(NS)
           ctx.effect(() => tabs.register({
@@ -849,9 +941,7 @@ window.__ModuleLoader__.load({
             kind: BTW_TAB_KIND,
             title: () => t('btw.sidebarTitle'),
           }), 'operation-enhance: BTW sidebar tab')
-          ctx.on('command/executed', (_sessionId, commandName) => {
-            if (commandName === 'btw') openBtw()
-          })
+          ctx.on('command/executed', handleBtwExecuted)
         } else {
           ctx.inject(['sidebarRightTabs'], scope => {
             const t = ctx.locale.bind(NS)
@@ -864,9 +954,7 @@ window.__ModuleLoader__.load({
               })
             }, 'operation-enhance: BTW sidebar tab')
             scope.effect(() => {
-              const dispose = scope.on('command/executed', (_sessionId, commandName) => {
-                if (commandName === 'btw') openBtw()
-              })
+              const dispose = scope.on('command/executed', handleBtwExecuted)
               return () => {
                 sidebarReady = false
                 dispose()
@@ -890,6 +978,7 @@ window.__ModuleLoader__.load({
               priority: -1,
               locale: NS,
               inject: sessionId => ({
+                sessionId,
                 rewind: rewind(sessionId),
                 formatClock: (time, day) => formatMessageClock(time, chatT, day),
                 versionStore,
@@ -901,6 +990,7 @@ window.__ModuleLoader__.load({
               priority: -1,
               locale: NS,
               inject: sessionId => ({
+                sessionId,
                 rewind: rewind(sessionId),
                 formatClock: (time, day) => formatMessageClock(time, chatT, day),
                 renderSlotChain: () => null,
@@ -915,6 +1005,7 @@ window.__ModuleLoader__.load({
                 'conversation.chat.user.before': { kind: 'chain', scope: 'session' },
               },
               inject: sessionId => ({
+                sessionId,
                 rewind: rewind(sessionId),
                 formatClock: (time, day) => formatMessageClock(time, chatT, day),
                 versionStore,
@@ -958,13 +1049,17 @@ window.__ModuleLoader__.load({
                 : conversation.binding(binding).target('chat')
               return {
                 source: target ?? EMPTY_BTW_SOURCE,
+                openChild: childId => { openBtwSubagent(sessionId, childId) },
                 send: async question => {
-                  const commands = ctx.get('remote')?.commands
+                  const commands = ctx.get('remote.commands')
                   if (commands === undefined) return 'The command service is unavailable.'
                   const result = await commands.execute(sessionId, `/btw ${question}`, [])
                   if (!result.ok) return `${result.error.message} (${result.error.code})`
                   if (result.value === undefined) return 'The BTW command is unavailable.'
-                  return result.value.result.kind === 'error' ? result.value.result.text : undefined
+                  if (result.value.result.kind === 'error') return result.value.result.text
+                  const childId = parseBtwSubagentChildId(result.value.result.text)
+                  if (childId !== undefined) openBtwSubagent(sessionId, childId)
+                  return undefined
                 },
               }
             },

@@ -5,10 +5,12 @@ import {
   btwContinuationMessage,
   btwHistoryMessages,
   btwRequestMessage,
+  btwSubagentLabel,
   buildEditedContent,
   chooseReasoningEffort,
   collectBtwAnswer,
   findActiveUserPrompt,
+  formatBtwSubagentResult,
   nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
@@ -20,6 +22,7 @@ export const inject = ['commands', 'llm', 'sessions']
 
 const REWIND_USAGE = 'Open a user message in the conversation and choose Edit & resend.'
 const BTW_USAGE = 'Usage: /btw [--effort <id>] <question>'
+const activeRewinds = new Set()
 
 /**
  * Register the Host commands shared by the Web editor and the `/btw` composer command.
@@ -60,6 +63,11 @@ async function rewindPrompt(ctx, invocation) {
 
   const agent = invocation.agent
   const session = agent.session
+  const lockKey = agent.id ?? session
+  if (activeRewinds.has(lockKey)) {
+    return { kind: 'error', text: 'Another prompt edit is already in progress for this conversation.' }
+  }
+  activeRewinds.add(lockKey)
   try {
     if (agent.status === 'running') {
       agent.cancel({ kind: 'user' })
@@ -108,6 +116,8 @@ async function rewindPrompt(ctx, invocation) {
     }
   } catch (error) {
     return { kind: 'error', text: `Could not edit the prompt: ${messageOf(error)}` }
+  } finally {
+    activeRewinds.delete(lockKey)
   }
 }
 
@@ -135,6 +145,31 @@ async function askBtw(ctx, config, invocation) {
     )
     const requested = parsed.requestedEffort ?? config.btwReasoningEffort
     const chosen = chooseReasoningEffort(info.reasoning?.efforts, requested)
+    const route = chosen.effort === null ? 'default reasoning' : `${chosen.effort} reasoning`
+    const subagents = ctx.get('subagents')
+    if (typeof subagents?.startActivation === 'function') {
+      try {
+        const activation = await subagents.startActivation({
+          provider: 'fork',
+          label: btwSubagentLabel(parsed.question),
+          prompt: btwRequestMessage(parsed.question).content,
+          parent: invocation.agent,
+          signal: invocation.signal,
+          delivery: 'caller',
+          agentOptions: {
+            ...chosen.effort === null ? {} : { reasoningEffort: chosen.effort },
+            ...config.btwMaxOutputTokens === undefined ? {} : { maxTokens: config.btwMaxOutputTokens },
+          },
+        })
+        activation.result.catch(() => {})
+        return {
+          kind: 'success',
+          text: formatBtwSubagentResult(activation.childId, route, chosen.note),
+        }
+      } catch (error) {
+        if (invocation.signal.aborted) return { kind: 'error', text: 'BTW was stopped.' }
+      }
+    }
     const mainHistory = invocation.agent.session.deriveMessages()
     const btwHistory = btwHistoryMessages(invocation.agent.session.snapshotEvents())
     const messages = [...mainHistory, ...btwHistory, btwRequestMessage(parsed.question)]
@@ -169,7 +204,6 @@ async function askBtw(ctx, config, invocation) {
     if (answerText === '') {
       return { kind: 'error', text: 'BTW returned no text answer.' }
     }
-    const route = chosen.effort === null ? 'default reasoning' : `${chosen.effort} reasoning`
     const truncated = finish === 'max-tokens'
       ? `\n\n[BTW output is still truncated after ${continuations} continuation${continuations === 1 ? '' : 's'}.]`
       : ''
