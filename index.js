@@ -2,6 +2,8 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  btwContinuationMessage,
+  btwHistoryMessages,
   btwRequestMessage,
   buildEditedContent,
   chooseReasoningEffort,
@@ -133,32 +135,50 @@ async function askBtw(ctx, config, invocation) {
     )
     const requested = parsed.requestedEffort ?? config.btwReasoningEffort
     const chosen = chooseReasoningEffort(info.reasoning?.efforts, requested)
-    const history = invocation.agent.session.deriveMessages()
-    const answer = await collectBtwAnswer(ctx.llm.stream({
-      provider: selection.provider,
-      model: selection.model,
-      ...chosen.effort === null ? {} : { reasoningEffort: chosen.effort },
-      ...config.btwMaxOutputTokens === undefined ? {} : { maxTokens: config.btwMaxOutputTokens },
-      messages: [...history, btwRequestMessage(parsed.question)],
-      toolHistory: invocation.agent.session.toolHistory(),
-      sessionId: invocation.agent.id,
-      signal: invocation.signal,
-      purpose: 'btw',
-    }))
-
-    if (answer.failure !== undefined) {
-      return { kind: 'error', text: `BTW failed: ${answer.failure}` }
+    const mainHistory = invocation.agent.session.deriveMessages()
+    const btwHistory = btwHistoryMessages(invocation.agent.session.snapshotEvents())
+    const messages = [...mainHistory, ...btwHistory, btwRequestMessage(parsed.question)]
+    let answerText = ''
+    let finish = 'stop'
+    let continuations = 0
+    while (true) {
+      const answer = await collectBtwAnswer(ctx.llm.stream({
+        provider: selection.provider,
+        model: selection.model,
+        ...chosen.effort === null ? {} : { reasoningEffort: chosen.effort },
+        ...config.btwMaxOutputTokens === undefined ? {} : { maxTokens: config.btwMaxOutputTokens },
+        messages,
+        toolHistory: invocation.agent.session.toolHistory(),
+        sessionId: invocation.agent.id,
+        signal: invocation.signal,
+        purpose: 'btw',
+      }))
+      if (answer.failure !== undefined) return { kind: 'error', text: `BTW failed: ${answer.failure}` }
+      answerText += answer.text
+      finish = answer.finish ?? 'stop'
+      if (finish !== 'max-tokens' || continuations >= config.btwMaxContinuations) break
+      continuations++
+      messages.push({
+        id: randomUUID(),
+        role: 'assistant',
+        source: { kind: 'model', provider: selection.provider, model: selection.model },
+        content: [{ type: 'text', text: answer.text }],
+      }, btwContinuationMessage())
     }
-    if (answer.text === '') {
+
+    if (answerText === '') {
       return { kind: 'error', text: 'BTW returned no text answer.' }
     }
     const route = chosen.effort === null ? 'default reasoning' : `${chosen.effort} reasoning`
+    const truncated = finish === 'max-tokens'
+      ? `\n\n[BTW output is still truncated after ${continuations} continuation${continuations === 1 ? '' : 's'}.]`
+      : ''
     const prefix = `BTW (${route})`
     return {
       kind: 'success',
       text: chosen.note === undefined
-        ? `${prefix}\n\n${answer.text}`
-        : `${prefix}\n\n${chosen.note}\n\n${answer.text}`,
+        ? `${prefix}\n\n${answerText}${truncated}`
+        : `${prefix}\n\n${chosen.note}\n\n${answerText}${truncated}`,
     }
   } catch (error) {
     if (invocation.signal.aborted) return { kind: 'error', text: 'BTW was stopped.' }

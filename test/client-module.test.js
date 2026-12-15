@@ -23,9 +23,16 @@ test('registers a Client module with the package identity and required services'
 
   const injections = []
   const definitions = []
+  const tabTypes = []
+  const openedTabs = []
+  const listeners = new Map()
   const ctx = {
     effect(callback) { return callback() },
-    get(name) { return name === 'uiConversation' ? this.uiConversation : undefined },
+    get(name) { return this[name] },
+    on(name, callback) {
+      listeners.set(name, callback)
+      return () => {}
+    },
     locale: {
       register() { return () => {} },
       bind() { return (key, values) => `${key}:${values?.m ?? ''}/${values?.d ?? ''}` },
@@ -46,6 +53,15 @@ test('registers a Client module with the package identity and required services'
         },
       },
     },
+    sidebarRightTabs: {
+      register(definition) {
+        tabTypes.push(definition)
+        return () => {}
+      },
+    },
+    sidebarRight: {
+      openTab(kind) { openedTabs.push(kind) },
+    },
   }
   plugin.apply(ctx)
   const chat = injections.find(entry => entry.key === 'conversation.chat.node').registrations
@@ -58,6 +74,12 @@ test('registers a Client module with the package identity and required services'
   assert.equal(typeof userFace.formatClock, 'function')
   const commandViews = injections.find(entry => entry.key === 'conversation.chat.commandview').registrations
   assert.deepEqual(commandViews.map(reg => reg.key), ['btw', 'rewind'])
+  assert.ok(injections.some(entry => entry.key === 'conversation.input.left'))
+  const sidebarBody = injections.find(entry => entry.key === 'sidebar.right.pane.tab')
+  assert.equal(sidebarBody.registrations.key, '@local/dsh-operation-enhance/btw')
+  assert.equal(tabTypes[0].kind, 'operation-enhance-btw')
+  listeners.get('command/executed')('session-1', 'btw', { kind: 'success' })
+  assert.deepEqual(openedTabs, ['operation-enhance-btw'])
   const overlays = injections.filter(entry => entry.key === 'shell.overlay')
   assert.deepEqual(overlays.map(entry => entry.registrations.id), ['operation-enhance.styles'])
 
@@ -104,5 +126,6 @@ test('registers a Client module with the package identity and required services'
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(loaded.id, manifest.name)
   assert.equal(manifest.dsh.client.platform, 'web')
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'))
   assert.equal(manifest.exports['./client'], './client.js')
 })

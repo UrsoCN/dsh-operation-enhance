@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  btwContinuationMessage,
+  btwHistoryMessages,
   btwRequestMessage,
   buildEditedContent,
   chooseReasoningEffort,
@@ -14,13 +16,19 @@ import {
 } from '../host-logic.js'
 
 test('config defaults to low and validates optional limits', () => {
-  assert.deepEqual(normalizeConfig(undefined), { btwReasoningEffort: 'low', btwMaxOutputTokens: undefined })
+  assert.deepEqual(normalizeConfig(undefined), {
+    btwReasoningEffort: 'low',
+    btwMaxOutputTokens: undefined,
+    btwMaxContinuations: 2,
+  })
   assert.deepEqual(normalizeConfig({ btwReasoningEffort: null, btwMaxOutputTokens: 2048 }), {
     btwReasoningEffort: null,
     btwMaxOutputTokens: 2048,
+    btwMaxContinuations: 2,
   })
   assert.throws(() => normalizeConfig({ btwReasoningEffort: '' }), /non-empty string or null/)
   assert.throws(() => normalizeConfig({ btwMaxOutputTokens: 0 }), /positive safe integer/)
+  assert.throws(() => normalizeConfig({ btwMaxContinuations: 9 }), /integer from 0 to 8/)
 })
 
 test('parses the optional BTW effort flag without consuming the question', () => {
@@ -82,14 +90,36 @@ test('collects visible answer text without duplicating deltas or reasoning', asy
     yield { type: 'block-end', block: { type: 'text', text: 'Hello' } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
-  assert.deepEqual(await collectBtwAnswer(chunks()), { text: 'Hello', failure: undefined })
+  assert.deepEqual(await collectBtwAnswer(chunks()), { text: 'Hello', failure: undefined, finish: 'stop' })
+})
+
+test('reports max-token termination for continuation', async () => {
+  async function* chunks() {
+    yield { type: 'text-delta', text: 'partial' }
+    yield { type: 'finish', reason: { kind: 'max-tokens' } }
+  }
+  assert.deepEqual(await collectBtwAnswer(chunks()), { text: 'partial', failure: undefined, finish: 'max-tokens' })
 })
 
 test('collects a terminal model failure', async () => {
   async function* chunks() {
     yield { type: 'finish', reason: { kind: 'error', failure: { message: 'offline' } } }
   }
-  assert.deepEqual(await collectBtwAnswer(chunks()), { text: '', failure: 'offline' })
+  assert.deepEqual(await collectBtwAnswer(chunks()), { text: '', failure: 'offline', finish: 'error' })
+})
+
+test('collects prior successful BTW exchanges without touching model context', () => {
+  const messages = btwHistoryMessages([
+    { type: 'command/run', data: { commandId: 'c1', name: 'btw', args: ' first question ' } },
+    { type: 'command/done', data: { commandId: 'c1', kind: 'success', text: 'BTW (low reasoning)\n\nfirst answer' } },
+    { type: 'command/run', data: { commandId: 'c2', name: 'btw', args: ' failed question ' } },
+    { type: 'command/done', data: { commandId: 'c2', kind: 'error', text: 'failed' } },
+  ])
+  assert.equal(messages.length, 2)
+  assert.match(messages[0].content[0].text, /first question/)
+  assert.match(messages[0].content[0].text, /side question/)
+  assert.equal(messages[1].content[0].text, 'first answer')
+  assert.match(btwContinuationMessage().content[0].text, /Continue/)
 })
 
 test('frames BTW as a no-tools side question', () => {

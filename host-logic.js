@@ -5,7 +5,7 @@ const STANDARD_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh']
 /**
  * Validate the small configuration surface read by this bundle.
  * @param {unknown} input raw Loader row configuration.
- * @returns {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined}} normalized values.
+ * @returns {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined, btwMaxContinuations: number}} normalized values.
  */
 export function normalizeConfig(input) {
   if (input === undefined) input = {}
@@ -20,9 +20,14 @@ export function normalizeConfig(input) {
   if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens <= 0)) {
     throw new TypeError('operation-enhance config.btwMaxOutputTokens must be a positive safe integer')
   }
+  const maxContinuations = input.btwMaxContinuations === undefined ? 2 : input.btwMaxContinuations
+  if (!Number.isSafeInteger(maxContinuations) || maxContinuations < 0 || maxContinuations > 8) {
+    throw new TypeError('operation-enhance config.btwMaxContinuations must be an integer from 0 to 8')
+  }
   return {
     btwReasoningEffort: effort === null ? null : effort.trim(),
     btwMaxOutputTokens: maxTokens,
+    btwMaxContinuations: maxContinuations,
   }
 }
 
@@ -145,28 +150,83 @@ export function btwRequestMessage(question) {
 }
 
 /**
+ * Extract successful prior BTW exchanges from durable command records.
+ * Command records are log-only, so these messages never become main-Agent history.
+ * @param {readonly any[]} events complete Session event log.
+ * @returns {{role: 'user' | 'assistant', content: {type: 'text', text: string}[], id?: string, source?: unknown}[]} side-thread messages.
+ */
+export function btwHistoryMessages(events) {
+  const pending = new Map()
+  const messages = []
+  for (const event of events) {
+    if (event.type === 'command/run' && event.data?.name === 'btw') {
+      pending.set(event.data.commandId, parseBtwInput(String(event.data.args ?? '')).question)
+      continue
+    }
+    if (event.type !== 'command/done') continue
+    const question = pending.get(event.data?.commandId)
+    pending.delete(event.data?.commandId)
+    if (question === undefined || question === '' || event.data?.kind !== 'success') continue
+    const text = String(event.data.text ?? '').replace(/^BTW \([^)]+\)\n\n/u, '')
+    if (text === '') continue
+    messages.push(
+      {
+        id: `btw-history-question-${String(event.data.commandId)}`,
+        role: 'user',
+        content: btwRequestMessage(question).content,
+      },
+      {
+        id: `btw-history-answer-${String(event.data.commandId)}`,
+        role: 'assistant',
+        source: { kind: 'model', provider: 'btw-history', model: 'btw-history' },
+        content: [{ type: 'text', text }],
+      },
+    )
+  }
+  return messages
+}
+
+/**
  * Extract the answer text from a model stream while ignoring reasoning blocks.
  * @param {AsyncIterable<unknown>} stream model chunks.
- * @returns {Promise<{text: string, failure: string | undefined}>} answer and terminal failure.
+ * @returns {Promise<{text: string, failure: string | undefined, finish: string | undefined}>} answer, failure, and finish reason.
  */
 export async function collectBtwAnswer(stream) {
   let deltaText = ''
   let blockText = ''
   let failure
+  let finish
   for await (const raw of stream) {
     if (typeof raw !== 'object' || raw === null) continue
     if (raw.type === 'text-delta' && typeof raw.text === 'string') deltaText += raw.text
     if (raw.type === 'block-end' && raw.block?.type === 'text' && typeof raw.block.text === 'string') {
       blockText += raw.block.text
     }
-    if (raw.type === 'finish' && raw.reason?.kind === 'error') {
-      failure = raw.reason.failure?.message ?? 'The model request failed.'
-    }
-    if (raw.type === 'finish' && raw.reason?.kind === 'aborted') {
-      failure = raw.reason.failure?.message ?? 'The BTW request was stopped.'
+    if (raw.type === 'finish') {
+      finish = raw.reason?.kind
+      if (raw.reason?.kind === 'error') {
+        failure = raw.reason.failure?.message ?? 'The model request failed.'
+      }
+      if (raw.reason?.kind === 'aborted') {
+        failure = raw.reason.failure?.message ?? 'The BTW request was stopped.'
+      }
     }
   }
-  return { text: blockText === '' ? deltaText.trim() : blockText.trim(), failure }
+  return { text: blockText === '' ? deltaText.trim() : blockText.trim(), failure, finish }
+}
+
+/**
+ * Build the hidden user turn that asks a truncated answer to continue.
+ * @returns {{role: 'user', content: {type: 'text', text: string}[]}} continuation instruction.
+ */
+export function btwContinuationMessage() {
+  return {
+    role: 'user',
+    content: [{
+      type: 'text',
+      text: 'Continue the previous side answer exactly where it stopped. Do not repeat completed text or restart the answer.',
+    }],
+  }
 }
 
 /**

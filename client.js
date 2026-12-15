@@ -34,6 +34,11 @@ window.__ModuleLoader__.load({
       'btw.question': '问题',
       'btw.copy': '复制回答',
       'btw.copied': '已复制回答',
+      'btw.sidebarTitle': 'BTW 旁支问答',
+      'btw.open': '打开 BTW 旁支问答',
+      'btw.empty': '还没有 /btw 旁支提问。',
+      'btw.answer': '回答',
+      'btw.truncated': '输出仍受 token 上限限制，可能未完整结束。',
     }
     const en = {
       'edit.action': 'Edit & resend',
@@ -55,6 +60,11 @@ window.__ModuleLoader__.load({
       'btw.question': 'Question',
       'btw.copy': 'Copy answer',
       'btw.copied': 'Answer copied',
+      'btw.sidebarTitle': 'BTW side questions',
+      'btw.open': 'Open BTW side questions',
+      'btw.empty': 'No /btw side questions yet.',
+      'btw.answer': 'Answer',
+      'btw.truncated': 'Output may still be incomplete because it reached the token limit.',
     }
 
     const STYLE = `
@@ -90,16 +100,16 @@ window.__ModuleLoader__.load({
       .oe-version { display:inline-flex; align-items:center; gap:1px; color:var(--dsw-alias-label-secondary); }
       .oe-version-label { min-width:40px; font-size:12px; line-height:18px; text-align:center; white-space:nowrap; }
       .oe-visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-      .oe-btw { margin:8px 0; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); padding:12px 14px; }
-      .oe-btw-head { display:flex; align-items:center; gap:8px; min-width:0; }
-      .oe-btw-title { font-size:13px; line-height:20px; font-weight:600; }
-      .oe-btw-badge { border:1px solid var(--dsw-alias-border-l2); border-radius:999px; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:18px; padding:0 7px; }
-      .oe-btw-state { margin-left:auto; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:18px; }
-      .oe-btw-question-label { margin-top:10px; color:var(--dsw-alias-label-secondary); font-size:11px; font-weight:600; line-height:16px; text-transform:uppercase; }
-      .oe-btw-question { margin:8px 0 0; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:18px; white-space:pre-wrap; overflow-wrap:anywhere; }
-      .oe-btw-answer { margin:10px 0 0; font-size:14px; line-height:22px; white-space:pre-wrap; overflow-wrap:anywhere; }
-      .oe-btw-answer[data-error] { color:var(--dsw-alias-state-error-primary); }
-      .oe-btw-actions { display:flex; justify-content:flex-end; margin-top:8px; }
+      .oe-sidebar-btw { display:flex; flex-direction:column; gap:12px; padding:14px; color:var(--dsw-alias-label-primary); }
+      .oe-sidebar-empty { color:var(--dsw-alias-label-secondary); font-size:13px; line-height:20px; padding:16px 4px; }
+      .oe-sidebar-thread { border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); padding:12px; }
+      .oe-sidebar-question { margin:0; font-size:14px; font-weight:600; line-height:21px; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .oe-sidebar-meta { display:flex; align-items:center; gap:8px; margin-bottom:6px; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:18px; }
+      .oe-sidebar-answer { margin:10px 0 0; font-size:14px; line-height:22px; overflow-wrap:anywhere; }
+      .oe-sidebar-answer p { margin:0 0 8px; white-space:pre-wrap; }
+      .oe-sidebar-answer p:last-child { margin-bottom:0; }
+      .oe-sidebar-running { color:var(--dsw-alias-label-secondary); font-size:13px; line-height:20px; margin-top:8px; }
+      .oe-sidebar-error { color:var(--dsw-alias-state-error-primary); font-size:13px; line-height:20px; margin-top:8px; white-space:pre-wrap; }
       @media (max-width: 640px) {
         .oe-inline-stack { width:100%; }
       }
@@ -179,6 +189,12 @@ window.__ModuleLoader__.load({
     }
 
     const PROMPT_EDIT_KIND = 'operation-enhance-prompt'
+    const BTW_TAB_ID = '@local/dsh-operation-enhance/btw'
+    const BTW_TAB_KIND = 'operation-enhance-btw'
+    const EMPTY_BTW_SOURCE = {
+      getSnapshot: () => undefined,
+      subscribe: () => () => {},
+    }
 
     function contextKey(kind, id) {
       return `${kind.length}:${kind}${id}`
@@ -640,50 +656,69 @@ window.__ModuleLoader__.load({
           switcher)))
     }
 
-    function BtwCommandView({ node, t }) {
-      const [copied, setCopied] = useState(false)
-      const copiedTimer = useRef(null)
-      const outcome = node.outcome
-      const successText = outcome?.kind === 'success' ? outcome.text ?? '' : ''
-      const prefix = /^BTW \(([^)]+)\)\n\n/u.exec(successText)
-      const answer = prefix === null ? successText : successText.slice(prefix[0].length)
-      const error = outcome?.kind === 'error'
-      const state = outcome === null ? t('btw.thinking') : error ? t('btw.failed') : undefined
-      const copyText = error ? outcome.text ?? '' : answer
-      useEffect(() => () => { window.clearTimeout(copiedTimer.current) }, [])
-      const copy = async () => {
-        try {
-          await navigator.clipboard.writeText(copyText)
-          setCopied(true)
-          window.clearTimeout(copiedTimer.current)
-          copiedTimer.current = window.setTimeout(() => { setCopied(false) }, 1600)
-        } catch {
-          setCopied(false)
-        }
+    function btwQuestion(args) {
+      let text = String(args ?? '').trim()
+      const flag = /^--effort(?:=|\s+)(\S+)(?:\s+|$)/u.exec(text)
+      if (flag !== null) text = text.slice(flag[0].length).trim()
+      return text
+    }
+
+    function btwAnswer(text) {
+      return String(text ?? '').replace(/^BTW \([^)]+\)\n\n/u, '')
+    }
+
+    function inlineMarkdown(text) {
+      const result = []
+      const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/gu
+      let offset = 0
+      for (const match of text.matchAll(pattern)) {
+        if (match.index > offset) result.push(text.slice(offset, match.index))
+        const token = match[0]
+        if (token.startsWith('**')) result.push(h('strong', { key: match.index }, token.slice(2, -2)))
+        else result.push(h('code', { key: match.index }, token.slice(1, -1)))
+        offset = match.index + token.length
       }
-      return h('section', { className: 'oe-btw', 'aria-label': t('btw.title') },
-        h('div', { className: 'oe-btw-head' },
-          h('span', { className: 'oe-btw-title' }, 'BTW'),
-          prefix === null ? null : h('span', { className: 'oe-btw-badge' }, prefix[1]),
-          state === undefined ? null : h('span', { className: 'oe-btw-state', role: 'status' }, state)),
-        node.args === null || node.args.trim() === ''
-          ? null
-          : h(Fragment, null,
-            h('div', { className: 'oe-btw-question-label' }, t('btw.question')),
-            h('p', { className: 'oe-btw-question' }, node.args.trim())),
-        outcome === null
-          ? null
-          : h('p', {
-            className: 'oe-btw-answer',
-            'data-error': error || undefined,
-          }, copyText),
-        outcome?.kind === 'success'
-          ? h('div', { className: 'oe-btw-actions' },
-            h(IconButton, {
-              label: copied ? t('btw.copied') : t('btw.copy'),
-              onClick: copy,
-            }, h(ProductIcon, { id: copied ? 'check-outline-regular' : 'copy-outline-regular' })))
-          : null)
+      if (offset < text.length) result.push(text.slice(offset))
+      return result
+    }
+
+    function BtwMarkdown({ text }) {
+      return h('div', { className: 'oe-sidebar-answer' },
+        text.split(/\n{2,}/u).map((paragraph, index) => h('p', { key: index }, inlineMarkdown(paragraph))))
+    }
+
+    function BtwSidebarBody({ source, t }) {
+      const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+      const entries = useMemo(() => {
+        if (snapshot === undefined) return []
+        return [...snapshot.nodes.values()]
+          .filter(node => node.kind === 'command' && node.data.name === 'btw')
+          .sort((left, right) => left.data.seq - right.data.seq)
+      }, [snapshot])
+      if (entries.length === 0) return h('div', { className: 'oe-sidebar-btw' },
+        h('div', { className: 'oe-sidebar-empty' }, t('btw.empty')))
+      return h('div', { className: 'oe-sidebar-btw' },
+        entries.map(node => {
+          const question = btwQuestion(node.data.args)
+          const outcome = node.data.outcome
+          const answer = outcome?.kind === 'success' ? btwAnswer(outcome.text) : ''
+          const truncated = answer.includes('[BTW output is still truncated')
+          return h('section', { className: 'oe-sidebar-thread', key: node.key },
+            h('div', { className: 'oe-sidebar-meta' }, 'BTW'),
+            h('p', { className: 'oe-sidebar-question' }, question),
+            outcome === null
+              ? h('div', { className: 'oe-sidebar-running', role: 'status' }, t('btw.thinking'))
+              : outcome.kind === 'error'
+                ? h('div', { className: 'oe-sidebar-error', role: 'alert' }, outcome.text ?? t('btw.failed'))
+                : h(Fragment, null,
+                  h(BtwMarkdown, { text: answer }),
+                  truncated ? h('div', { className: 'oe-sidebar-error' }, t('btw.truncated')) : null))
+        }))
+    }
+
+    function BtwLauncher({ t, open }) {
+      return h(IconButton, { label: t('btw.open'), onClick: open },
+        h(ProductIcon, { id: 'question-outline-regular' }))
     }
 
     return {
@@ -707,6 +742,22 @@ window.__ModuleLoader__.load({
           if (!result.ok) return `${result.error.message} (${result.error.code})`
           if (result.value === undefined) return 'The rewind command is unavailable.'
           return result.value.result.kind === 'error' ? result.value.result.text : undefined
+        }
+        const tabs = ctx.get('sidebarRightTabs')
+        const openBtw = () => {
+          if (tabs === undefined) return
+          ctx.get('sidebarRight')?.openTab(BTW_TAB_KIND)
+        }
+        if (tabs !== undefined) {
+          const t = ctx.locale.bind(NS)
+          ctx.effect(() => tabs.register({
+            id: BTW_TAB_ID,
+            kind: BTW_TAB_KIND,
+            title: () => t('btw.sidebarTitle'),
+          }), 'operation-enhance: BTW sidebar tab')
+          ctx.on('command/executed', (_sessionId, commandName) => {
+            if (commandName === 'btw') openBtw()
+          })
         }
 
         ctx.slots.inject('shell.overlay', () => {
@@ -762,13 +813,37 @@ window.__ModuleLoader__.load({
             ctx.slots.register({
               name: 'conversation.chat.commandview',
               key: 'btw',
-              locale: NS,
-            }, BtwCommandView),
+            }, () => null),
             ctx.slots.register({
               name: 'conversation.chat.commandview',
               key: 'rewind',
             }, () => null),
           ]
+        })
+
+        ctx.slots.inject('conversation.input.left', () => {
+          return ctx.slots.register({
+            name: 'conversation.input.left',
+            id: 'operation-enhance.btw',
+            locale: NS,
+            inject: () => ({ open: openBtw }),
+          }, BtwLauncher)
+        })
+
+        ctx.slots.inject('sidebar.right.pane.tab', () => {
+          return ctx.slots.register({
+            name: 'sidebar.right.pane.tab',
+            key: BTW_TAB_ID,
+            locale: NS,
+            inject: sessionId => {
+              const binding = ctx.get('sessions')?.binding(sessionId)
+              const conversation = ctx.get('uiConversation')
+              const target = binding === undefined || conversation === undefined
+                ? undefined
+                : conversation.binding(binding).target('chat')
+              return { source: target ?? EMPTY_BTW_SOURCE }
+            },
+          }, BtwSidebarBody)
         })
       },
     }
