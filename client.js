@@ -723,9 +723,6 @@ window.__ModuleLoader__.load({
               key: 'user',
               priority: -1,
               locale: NS,
-              children: {
-                'conversation.chat.user.before': { kind: 'chain', scope: 'session' },
-              },
               inject: sessionId => ({
                 rewind: rewind(sessionId),
                 formatClock: (time, day) => formatMessageClock(time, chatT, day),
