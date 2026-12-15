@@ -28,7 +28,13 @@ test('registers a Client module with the package identity and required services'
   const listeners = new Map()
   const ctx = {
     effect(callback) { return callback() },
-    get(name) { return this[name] },
+    inject(_names, callback) {
+      callback(this)
+      return () => {}
+    },
+    get(name) {
+      return name === 'sidebarRightTabs' ? undefined : this[name]
+    },
     on(name, callback) {
       listeners.set(name, callback)
       return () => {}
