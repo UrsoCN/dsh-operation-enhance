@@ -687,18 +687,23 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.commands', 'uiConversation'],
+      inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'operation-enhance: dictionaries')
         const chatT = ctx.locale.bind('chat')
         const versionStore = createVersionStore()
-        ctx.effect(
-          () => ctx.uiConversation.events.register(promptEditDefinition),
-          'operation-enhance: prompt edit conversation definition',
-        )
+        const uiConversation = ctx.get('uiConversation')
+        if (uiConversation !== undefined) {
+          ctx.effect(
+            () => uiConversation.events.register(promptEditDefinition),
+            'operation-enhance: prompt edit conversation definition',
+          )
+        }
         const rewind = sessionId => async (messageId, text) => {
+          const commands = ctx.get('remote')?.commands
+          if (commands === undefined) return 'The command service is unavailable.'
           const line = `/rewind ${JSON.stringify({ messageId, text })}`
-          const result = await ctx.remote.commands.execute(sessionId, line, [])
+          const result = await commands.execute(sessionId, line, [])
           if (!result.ok) return `${result.error.message} (${result.error.code})`
           if (result.value === undefined) return 'The rewind command is unavailable.'
           return result.value.result.kind === 'error' ? result.value.result.text : undefined

@@ -18,15 +18,14 @@ test('registers a Client module with the package identity and required services'
   assert.ok(loaded, 'client.js did not call the DSH module loader')
   assert.equal(loaded.id, '@local/dsh-operation-enhance')
   const plugin = loaded.factory(() => ({}))
-  assert.ok(plugin.inject.includes('slots'))
-  assert.ok(plugin.inject.includes('remote.commands'))
-  assert.ok(plugin.inject.includes('uiConversation'))
+  assert.deepEqual(plugin.inject, ['slots', 'locale'])
   assert.equal(typeof plugin.apply, 'function')
 
   const injections = []
   const definitions = []
   const ctx = {
     effect(callback) { return callback() },
+    get(name) { return name === 'uiConversation' ? this.uiConversation : undefined },
     locale: {
       register() { return () => {} },
       bind() { return (key, values) => `${key}:${values?.m ?? ''}/${values?.d ?? ''}` },
