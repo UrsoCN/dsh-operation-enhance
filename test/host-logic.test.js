@@ -13,7 +13,6 @@ import {
   findActiveUserPrompt,
   formatBtwSubagentResult,
   isWakeMessage,
-  listActiveUserPrompts,
   nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
@@ -302,71 +301,6 @@ test('builds and reads durable prompt revision metadata', () => {
   })
   assert.equal(editMetadataOf({ kind: 'user', operationEnhance: { ...first, version: 1 } }), undefined)
   assert.equal(editMetadataOf({ kind: 'user', operationEnhance: { ...first, schemaVersion: 0 } }), undefined)
-})
-
-test('lists active human prompts and their revision metadata on the current surface', () => {
-  const events = new Map([
-    [2, {
-      type: 'user/message',
-      seq: 2,
-      time: 100,
-      data: {
-        id: 'message-1',
-        source: { kind: 'user' },
-        content: [{ type: 'text', text: 'first' }],
-      },
-    }],
-    [3, { type: 'assistant/message', seq: 3, time: 110, data: {} }],
-    [5, {
-      type: 'user/message',
-      seq: 5,
-      time: 120,
-      data: {
-        id: 'message-2',
-        source: {
-          kind: 'user',
-          operationEnhance: {
-            targetMessageId: 'message-1',
-            rootMessageId: 'message-1',
-            version: 3,
-          },
-        },
-        content: [
-          { type: 'text', text: 'edited' },
-          { type: 'image', attachment: { attachmentId: 'a1' } },
-        ],
-      },
-    }],
-    [6, {
-      type: 'user/message',
-      seq: 6,
-      time: 130,
-      data: { id: 'context-1', source: { kind: 'runtime-context' }, content: [] },
-    }],
-  ])
-  const session = {
-    surface: { nodes: [2, 3, 5, 6] },
-    snapshotEvents(from) { return events.has(from) ? [events.get(from)] : [] },
-  }
-  assert.deepEqual(listActiveUserPrompts(session), {
-    schemaVersion: 1,
-    prompts: [
-      {
-        messageId: 'message-1',
-        text: 'first',
-        hasAttachments: false,
-        time: 100,
-      },
-      {
-        messageId: 'message-2',
-        text: 'edited',
-        hasAttachments: true,
-        version: 3,
-        rootMessageId: 'message-1',
-        time: 120,
-      },
-    ],
-  })
 })
 
 test('finds an active human prompt and includes the full surface tail', () => {

@@ -23,16 +23,16 @@
 - [ ] **清理 `rewind` 的 UI/文档契约**：明确编辑不会回滚已执行工具副作用；仅在确实清空队列和 steering 时显示对应提示，并补充测试。
 
 ### P0：单一、分支感知的 BTW 线程
-- [ ] **只保留一种 BTW 持久化语义**：删除 Subagent 占位符与直连答案的混合历史；不再把 `[btw-session:...]` 当作 assistant 回答。优先用 Session projection 从 log-only 命令记录派生线程，或引入单一插件存储。
+- [x] **只保留一种 BTW 持久化语义**：删除 Subagent 占位符与直连答案的混合历史；不再把 `[btw-session:...]` 当作 assistant 回答。优先用 Session projection 从 log-only 命令记录派生线程，或引入单一插件存储。
 - [x] **按主会话 surface 分支过滤历史**：主会话执行 replacement/rewind 后，旧分支上的 BTW 不再进入新线程上下文；记录并校验 surface generation 或等价的分支标识。
 - [x] **限制 BTW 历史预算**：增加轮次上限和/或 token 预算裁剪，避免长会话无限把历史 BTW 问答重放进模型请求。
 - [x] **修正续写与失败语义**：保留续写之间的原始空白；空续写立即终止；子路径不再静默吞掉启动或执行异常。
 
 ### P1：移除不稳定的 Chat UI 侵入
-- [ ] **停止覆盖内置 `user`/`steering` 渲染器**：移除 `priority: -1` 覆盖，改用受支持的 `conversation.chat.user.before` 操作入口或其他会话操作扩展点；replacement 节点只匹配带命名空间和版本号的插件元数据。
-- [ ] **停止用全局 CSS 隐藏对话节点**：删除依赖 `data-chat-flow-key`、兄弟选择器和 `:has()` 的版本切换实现。版本可见性改由 Conversation 分组、Session projection 或宿主提供的分支可见性契约表达。
-- [ ] **使用稳定的资源契约**：避免依赖产品内部 SVG sprite id 和宿主 DOM 属性；沿用主题 token，并保证按钮、tooltip、键盘和嵌套交互的语义正确。
-- [ ] **保留原功能但调整交互**：原生消息继续由宿主渲染；插件只贡献编辑入口、编辑状态与插件自有的 replacement 呈现，不能覆盖整条宿主消息。
+- [x] **停止覆盖内置 `user`/`steering` 渲染器**：移除 `priority: -1` 覆盖，改用受支持的 `conversation.chat.user.before` 操作入口或其他会话操作扩展点；replacement 节点只匹配带命名空间和版本号的插件元数据。
+- [x] **停止用全局 CSS 隐藏对话节点**：删除依赖 `data-chat-flow-key`、兄弟选择器和 `:has()` 的版本切换实现。版本可见性改由 Conversation 分组、Session projection 或宿主提供的分支可见性契约表达。
+- [x] **使用稳定的资源契约**：避免依赖产品内部 SVG sprite id 和宿主 DOM 属性；沿用主题 token，并保证按钮、tooltip、键盘和嵌套交互的语义正确。
+- [x] **保留原功能但调整交互**：原生消息继续由宿主渲染；插件只贡献编辑入口、编辑状态与插件自有的 replacement 呈现，不能覆盖整条宿主消息。
 
 ### P1：契约、可观测性与测试
 - [ ] **导出正式 Config schema**：校验未知字段，声明默认值和范围；不要在 Host 中静默接受拼写错误的配置。

@@ -3,9 +3,10 @@ import test from 'node:test'
 import { apply, waitForAgentIdle } from '../index.js'
 import { createWakeMessage, isWakeMessage } from '../host-logic.js'
 
-function createHost({ config, llm, onFlush } = {}) {
+async function createHost({ config, llm, onFlush } = {}) {
   const commands = new Map()
   const listeners = new Map()
+  const projections = new Map()
   const ctx = {
     effect(callback) { return callback() },
     on(name, listener) {
@@ -24,10 +25,20 @@ function createHost({ config, llm, onFlush } = {}) {
         return true
       },
     },
+    sessionProjections: {
+      async register(definition) {
+        projections.set(definition.key, definition)
+        return {
+          stateOf() {},
+          readerFor() { return () => undefined },
+          async dispose() {},
+        }
+      },
+    },
     llm,
   }
-  apply(ctx, config)
-  return { commands, listeners }
+  await apply(ctx, config)
+  return { commands, listeners, projections }
 }
 
 function createRewindAgent({ status = 'idle', whenIdle } = {}) {
@@ -93,7 +104,7 @@ function rewindInvocation(agent, rawInput, signal = new AbortController().signal
 }
 
 test('filters only the marked wake message after the downstream pre-step decision', async () => {
-  const { listeners } = createHost()
+  const { listeners } = await createHost()
   const wake = createWakeMessage('wake-1')
   const human = {
     id: 'human-1',
@@ -124,7 +135,7 @@ test('filters only the marked wake message after the downstream pre-step decisio
 
 test('rewind commits only the replacement and queues a marked wake inside maintenance', async () => {
   const fakes = createRewindAgent({ status: 'running' })
-  const { commands } = createHost({
+  const { commands } = await createHost({
     onFlush() { fakes.order.push('flush') },
   })
   const result = await commands.get('rewind').handler(rewindInvocation(
@@ -149,28 +160,20 @@ test('rewind commits only the replacement and queues a marked wake inside mainte
   assert.equal(isWakeMessage(fakes.followups[0].message), true)
 })
 
-test('rewind lists active prompts as a versioned JSON contract', async () => {
-  const fakes = createRewindAgent()
-  const { commands } = createHost()
-  const result = await commands.get('rewind').handler(rewindInvocation(fakes.agent, '--list'))
-  assert.equal(result.kind, 'success')
-  assert.deepEqual(JSON.parse(result.text), {
-    schemaVersion: 1,
-    prompts: [{
-      messageId: 'message-1',
-      text: 'original',
-      hasAttachments: false,
-      time: 100,
-    }],
-  })
-  assert.equal(fakes.order.length, 0)
+test('registers the Client-visible operationEnhance projection and keeps both commands', async () => {
+  const { commands, projections } = await createHost()
+  const projection = projections.get('operationEnhance')
+  assert.equal(projection.key, 'operationEnhance')
+  assert.equal(projection.stateVersion, 1)
+  assert.equal(projection.wire.summary, false)
+  assert.deepEqual([...commands.keys()].sort(), ['btw', 'rewind'])
 })
 
 test('rewind serializes concurrent edits and reports cancellation and idle failures', async () => {
   const fakes = createRewindAgent()
   let releaseFlush
   const flushGate = new Promise(resolve => { releaseFlush = resolve })
-  const { commands } = createHost({
+  const { commands } = await createHost({
     async onFlush() { await flushGate },
   })
   const first = commands.get('rewind').handler(rewindInvocation(
@@ -190,7 +193,7 @@ test('rewind serializes concurrent edits and reports cancellation and idle failu
   assert.equal(fakes.appends.length, 1)
 
   const cancelledFakes = createRewindAgent()
-  const cancelledHost = createHost()
+  const cancelledHost = await createHost()
   const cancelledSignal = new AbortController()
   cancelledSignal.abort()
   assert.deepEqual(await cancelledHost.commands.get('rewind').handler(rewindInvocation(
@@ -206,7 +209,7 @@ test('rewind serializes concurrent edits and reports cancellation and idle failu
   const blockedFakes = createRewindAgent({
     whenIdle: () => { throw new Error('maintenance stuck') },
   })
-  const blockedHost = createHost()
+  const blockedHost = await createHost()
   assert.deepEqual(await blockedHost.commands.get('rewind').handler(rewindInvocation(
     blockedFakes.agent,
     '{"messageId":"message-1","text":"blocked"}',
@@ -258,7 +261,7 @@ test('BTW streams directly with zero tools and branch-bounded history', async ()
       })()
     },
   }
-  const { commands } = createHost({ config: { btwHistoryMaxTurns: 1 }, llm })
+  const { commands } = await createHost({ config: { btwHistoryMaxTurns: 1 }, llm })
   let toolHistoryCalls = 0
   const agent = {
     id: 'session-1',
@@ -318,7 +321,7 @@ test('BTW preserves continuation whitespace', async () => {
       })()
     },
   }
-  const { commands } = createHost({
+  const { commands } = await createHost({
     config: { btwMaxContinuations: 1 },
     llm,
   })
@@ -366,7 +369,7 @@ test('BTW stops after an empty max-token continuation without appending an empty
       })()
     },
   }
-  const { commands } = createHost({ llm })
+  const { commands } = await createHost({ llm })
   const agent = {
     id: 'session-1',
     model: { current: () => ({ provider: 'p', model: 'm' }) },

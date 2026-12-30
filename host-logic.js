@@ -1,7 +1,6 @@
 /** Pure parsing and request-shaping helpers for the operation-enhance Host plugin. */
 
 const STANDARD_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh']
-const ACTIVE_PROMPT_LIST_SCHEMA_VERSION = 1
 const DEFAULT_BTW_HISTORY_MAX_TURNS = 8
 const DEFAULT_BTW_HISTORY_MAX_CHARS = 12000
 const MAX_BTW_HISTORY_TURNS = 64
@@ -420,36 +419,6 @@ export function nextEditMetadata(source, targetMessageId) {
     rootMessageId: previous?.rootMessageId ?? targetMessageId,
     version: previous === undefined ? 2 : previous.version + 1,
   }
-}
-
-/**
- * List active human-authored prompts on the current Session surface.
- * @param {{surface: {nodes: readonly number[]}, snapshotEvents(from?: number, to?: number): readonly any[]}} session live Session.
- * @returns {{schemaVersion: number, prompts: {messageId: string, text: string, hasAttachments: boolean, version?: number, rootMessageId?: string, time: number}[]}} versioned prompt list.
- */
-export function listActiveUserPrompts(session) {
-  const prompts = []
-  for (const seq of session.surface.nodes) {
-    const event = session.snapshotEvents(seq, seq + 1)[0]
-    if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
-    if (typeof event.data.id !== 'string' || event.data.id === '') continue
-    const content = Array.isArray(event.data.content) ? event.data.content : []
-    const metadata = editMetadataOf(event.data.source)
-    prompts.push({
-      messageId: event.data.id,
-      text: content
-        .filter(block => block?.type === 'text' && typeof block.text === 'string')
-        .map(block => block.text)
-        .join(''),
-      hasAttachments: content.some(block => block?.type === 'image' || block?.type === 'file'),
-      ...(metadata === undefined ? {} : {
-        version: metadata.version,
-        rootMessageId: metadata.rootMessageId,
-      }),
-      time: event.time,
-    })
-  }
-  return { schemaVersion: ACTIVE_PROMPT_LIST_SCHEMA_VERSION, prompts }
 }
 
 /**

@@ -10,16 +10,16 @@ import {
   collectBtwAnswer,
   createWakeMessage,
   findActiveUserPrompt,
-  listActiveUserPrompts,
   nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
   parseRewindInput,
   removeWakeMessages,
 } from './host-logic.js'
+import { operationEnhanceProjection } from './projection.js'
 
 export const name = 'operation-enhance'
-export const inject = ['commands', 'llm', 'sessions']
+export const inject = ['commands', 'llm', 'sessions', 'sessionProjections']
 
 const REWIND_USAGE = 'Open a user message in the conversation and choose Edit & resend.'
 const BTW_USAGE = 'Usage: /btw [--effort <id>] <question>'
@@ -33,9 +33,10 @@ const activeRewinds = new Set()
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {unknown} rawConfig Loader row configuration.
  */
-export function apply(ctx, rawConfig) {
+export async function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig)
 
+  await ctx.sessionProjections.register(operationEnhanceProjection)
   ctx.on('agent/pre-step', async (_payload, next) => removeWakeMessages(await next()))
 
   ctx.effect(() => ctx.commands.register({
@@ -101,13 +102,6 @@ export function waitForAgentIdle(agent, signal, timeoutMs = REWIND_IDLE_TIMEOUT_
  * @returns {Promise<import('@deepseek-ai/dsh-commands').CommandResult>} command outcome.
  */
 async function rewindPrompt(ctx, invocation) {
-  if (invocation.rawInput.trim() === '--list') {
-    return {
-      kind: 'success',
-      text: JSON.stringify(listActiveUserPrompts(invocation.agent.session)),
-    }
-  }
-
   let request
   try {
     request = parseRewindInput(invocation.rawInput)

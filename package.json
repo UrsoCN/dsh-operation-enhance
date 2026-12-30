@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "host-logic.js",
+    "projection.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -21,7 +22,10 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node --check index.js && node --check host-logic.js && node --check client.js && npm test"
+    "check": "node --check index.js && node --check host-logic.js && node --check projection.js && node --check client.js && npm test"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   },
   "dsh": {
     "bundle": {
