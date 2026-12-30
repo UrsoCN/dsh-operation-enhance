@@ -1,19 +1,18 @@
 # Operation enhance
 
-增强 DSH Web 的会话操作：
+增强 DSH Web 的提示词编辑和 `/btw` 旁支问答：
 
-- 每条历史用户消息下方显示 **编辑并重发**。保存后，当前会话会从该消息开始替换模型可见上下文，并立即重新生成；原始事件仍保留在追加式日志中。
-- 同一提示词的多次编辑会形成可切换的版本，行内左右按钮可对比各版本提示词及其对应回复。
-- `/btw [--effort <id>] <question>` 使用当前会话历史提出旁支问题。它直接发起一次独立模型请求，不打断、不唤醒也不写入主任务的模型上下文。默认使用 `low` 思考强度；模型不支持可调思考强度时会自动使用默认值并在回答前注明。
-- 连续 `/btw` 共用独立的 BTW 线程，后续问题可以引用前一个 BTW 的问答；BTW 问答仍不会进入主 Agent 上下文。
-- BTW 问题和答案展示在右侧栏的 **BTW 侧问** 页面，并可从输入框左侧的问答按钮随时打开。
-- 右侧栏 BTW 页面拥有独立可滚动线程和固定输入框，可直接发送新问题；历史问题可回填到输入框继续修改后再发送。
+- 输入区左侧的 **编辑提示词** 打开 Composer 浮层中的选择面板，列出当前 Session 活动 surface 上的人类用户提示词。
+- 选择提示词后可修改文本并点击 **重新发送**。只有包含图片或文件附件时才允许清空文本；提交仍通过 `/rewind` 的 JSON 编辑协议完成。
+- 编辑会在同一个 Session 的追加式日志中写入一条 replacement `user/message`，替换目标提示词到当前 surface 末尾。旧事件仍保留，旧分支消息不会在界面中被隐藏。
+- 编辑后的提示词以插件自有的 edited prompt 行呈现，显示修订徽标和 **编辑提示词** 操作；不覆盖原生 user/steering 行，也没有版本箭头或行内编辑切换。
+- `/btw [--effort <id>] <question>` 发起一次直连模型请求，不向请求传递 tools 或 toolHistory，因此从请求结构上不具备工具调用能力。它不会写入主任务模型上下文，也不会唤醒主 Agent。
 
 ## 使用
 
-1. 悬停任意历史用户消息（包括已进入当前回合的 steering 消息），点击原生样式的编辑图标。提示词气泡会直接在原位切换为编辑框，修改后点击 **重新发送**。重发会停止当前回复、清空待发送和 steering 消息，并从修改点重新开始。
-2. 在输入框发送 `/btw 这里为什么这样设计？`。需要覆盖默认思考强度时使用 `/btw --effort high 解释这个方案的风险`。问题和答案会进入右侧栏的 BTW 页面，连续 BTW 构成独立线程。
-3. BTW 只读取当前会话已有上下文，不调用工具，不修改主任务；它的问题和回答以 command 记录持久化，但不进入主任务的模型上下文。输出到达 token 上限时默认自动续写最多 2 次。
+1. 在输入区左侧点击 **编辑提示词**，或点击 edited prompt 行上的编辑操作打开选择面板。面板只列出当前活动 surface 中的人类用户提示词；选择一项即可编辑并重新发送。
+2. 在输入区发送 `/btw 这里为什么这样设计？`。需要覆盖默认思考强度时使用 `/btw --effort high 解释这个方案的风险`。
+3. BTW 问题、回答、截断状态和模型路由保留为 log-only 的 command 记录，并显示在右侧栏的 **BTW 侧问** 页面；右侧栏也可以直接发送新问题。
 
 ## 配置
 
@@ -24,28 +23,38 @@
     btwReasoningEffort: low
     btwMaxOutputTokens: 4096
     btwMaxContinuations: 2
+    btwHistoryMaxTurns: 8
+    btwHistoryMaxChars: 12000
 ```
 
-`btwReasoningEffort` 默认为 `low`，设为 `null` 可完全沿用模型的默认思考设置。`btwMaxOutputTokens` 可选，仅限制 BTW 回答长度。`btwMaxContinuations` 默认为 `2`；回答因 `max-tokens` 截断时会自动请求续写，最多续写该次数。
+- `btwReasoningEffort`：非空字符串或 `null`，默认 `low`。设为 `null` 时完全沿用模型默认思考设置。
+- `btwMaxOutputTokens`：可选的单个 BTW 请求输出上限，必须是正安全整数。
+- `btwMaxContinuations`：`max-tokens` 截断后的续写次数，范围 `0..8`，默认 `2`。
+- `btwHistoryMaxTurns`：最多重放的 BTW 问答轮数，范围 `0..64`，默认 `8`。设为 `0` 可关闭历史。
+- `btwHistoryMaxChars`：BTW 历史最多保留的问题与回答字符数，范围 `0..200000`，默认 `12000`。超出预算时从最新完整问答向前裁剪。
+- 未知配置键会被 Loader schema 和运行时配置校验拒绝。
 
-## 存储与会话语义
+## 编辑语义
 
-- 编辑仍在同一个 Session 的追加式 Session log 中完成，不创建新 Session。插件追加一条标准 `user/message`，并通过标准 `surfaceOp: { op: 'replace' }` 指向目标消息到当前 surface 末尾。
-- 旧消息和旧回复没有删除，只是不再进入 `Session.deriveMessages()`；模型上下文因此与界面选中的最新编辑版本一致。
-- 版本关系保存在用户消息标准 `source` JSON 的 `operationEnhance` 字段中。DSH 的消息来源允许附加元数据；禁用插件后，原生 DSH 仍可解析、恢复并继续使用最新 surface 作为上下文。
-- 禁用插件后，原生 Chat 不会显示 replacement 用户气泡和版本切换控件，因为原生 Chat 只把 append 的 `user/message` 建成用户行；模型上下文本身不会回退。
-- 多次编辑始终替换当前活动版本，并递增 `version`。旧版本仅用于界面比较；从旧版本再次点击编辑时，会以该旧文本创建新的最新版本。普通新消息始终基于当前最新版本继续。
-- BTW 线程由 Session log 中 log-only 的 `command/run` / `command/done` 记录重建，不引入主模型可见消息。后续 BTW 请求复用“主会话前缀 + 之前 BTW 问答”的精确消息顺序，因此可以命中 provider 的前缀缓存；是否真正命中仍由 provider 的缓存策略决定。
+- 选择面板的数据来自 Host Session projection `operationEnhance`。projection 按顺序折叠 `surfaceOp: 'append'` 和 `surfaceOp: 'replace'`，只暴露当前活动 surface 中带 `source.kind === 'user'` 的提示词。
+- 提示词列表包含完整文本、附件标记、时间，以及已有的修订版本和根消息 ID。Session replay/inherited log 会按完整日志重新折叠。
+- 编辑仍使用同一个 Session，不创建 fork。replacement 的 `source.operationEnhance` 记录修订元数据和 `schemaVersion`；`surfaceOp: { op: 'replace' }` 只改变模型可见 surface，不删除旧日志。
+- 旧分支消息仍显示在追加式对话历史中，但不在活动 surface 上，不能作为编辑目标。编辑不会回滚已经发生的文件修改或命令副作用。
+- 编辑先在 Agent 的 maintenance 阶段完成 cancellation/idle 收敛，再清空待处理 inbox、追加唯一一条 replacement、flush，并在 maintenance 返回前把插件唤醒消息放入 inbox。该唤醒消息只用于唤醒 Agent，由 `agent/pre-step` 在提交前移除，永不写入 Session，也不会产生空的用户消息或空模型上下文消息。
+- 正在运行的 Agent 被取消时使用 DSH 默认 inbox 清理行为；连接、工具副作用和队列竞争仍受 Agent 生命周期约束。
 
-## 与 DSH 原生统计的关系
+## BTW 语义
 
-- **输出速度**：来自 `sessionStats`，只统计 Session log 中带 `step/start` 和 `assistant/message` 的主 Agent 步骤。编辑重发产生的新步骤会照常计入；`/btw` 不创建 step，因此不会改变速度。
-- **总 token 与缓存命中率**：来自 `tokenUsage`，按整份 Session log 累计所有主 Agent 的 `assistant/message` / `assistant/attempt` usage。被 surface replacement 隐藏的旧回复仍然计入，因为它确实产生过费用；这不是“当前分支 token 数”。`/btw` 是未写入 Session 的额外模型请求，因此不会出现在这两个数字中，实际供应商账单可能高于原生总额。
-- **Context usage**：来自最近一次主 Agent 请求的 provider usage 和 surface 变化。编辑 replacement 没有 DSH compaction 使用的 shadow-price claim，所以刚重发时可能短暂保留编辑前的占用值；新回复完成并报告 usage 后会重新校准。`/btw` 不写 Session，也不会改变 Context usage。
-- **缓存命中变化**：编辑会改变请求前缀并使后续 provider KV cache 失效，因此重发后的缓存命中率可能下降；这是真实缓存行为，不是统计错误。
+- 每次 `/btw` 都使用当前 Session 的派生历史和当前分支上的 BTW command 记录构造一次独立请求，不调用 subagent、fork 或任何工具。
+- 请求不包含 `tools` 或 `toolHistory`；模型只能返回文本。问题上下文、主任务历史和 BTW 历史仍可能受 provider 的上下文窗口和费用约束。
+- 连续 BTW 的问答来自 log-only 的 `command/run` / `command/done` 记录，不进入主 Agent 的 Session surface。历史会跳过旧版 `[btw-session:...]` 子会话占位符。
+- 发生过 replacement 的区间内、已被当前 surface 分支淘汰的 BTW 记录不会重放。历史同时受轮次和字符预算限制，并保留按时间顺序的最新完整问答。
+- 回答因 `max-tokens` 截断时，默认自动续写最多 `btwMaxContinuations` 次；续写保留各段原始空白。续写返回空文本时立即停止，不追加空的 assistant 消息，也不继续循环。最终仍有截断时会在 sidebar 中显示截断提示。
+- BTW 不创建主 Agent step，也不会出现在主任务的 assistant/token usage 统计中；它是额外模型请求，供应商账单可能高于主任务统计。
 
-## 边界
+## 与原生 DSH 的关系
 
-- 只能编辑本会话中仍处于活动 surface 的人类用户消息；编辑目标会被重新写入为一条新消息，文本块会被替换，图片和文件附件会保留。
-- 编辑较旧消息会隐藏其后的全部对话，使其不再进入模型上下文；这不是 fork，也不会创建新会话。
-- `/btw` 会产生一次额外模型请求，并会出现在命令记录中，但不会追加到主任务后续请求的会话历史。
+- 原生 user/steering 消息继续使用 DSH 自带渲染器，插件只注册自己的 edited prompt Chat 节点、输入区操作和 Composer overlay。
+- 编辑后的模型上下文来自 Session surface 的派生结果；旧事件仍计入 Session 的累计 token/usage 统计，因为旧请求确实发生过。
+- replacement 可能使主任务的 provider cache 前缀失效；插件不承诺 provider 会命中或复用特定缓存。
+- `/btw` 的命令记录保留在 Session 日志中，但不会追加到主任务后续请求的模型历史。

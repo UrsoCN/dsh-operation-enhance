@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
+import {
+  PROJECTION_SCHEMA_VERSION,
+  PROMPT_METADATA_SCHEMA_VERSION,
+} from '../contract.js'
 
 test('registers a supported-slot Client module without overriding native chat rows', async () => {
   let loaded
@@ -33,6 +37,21 @@ test('registers a supported-slot Client module without overriding native chat ro
   }
   const plugin = loaded.factory(() => fakeReact)
   assert.deepEqual(plugin.inject, ['slots', 'locale'])
+  assert.deepEqual(plugin.contract, {
+    promptMetadataSchemaVersion: PROMPT_METADATA_SCHEMA_VERSION,
+    projectionSchemaVersion: PROJECTION_SCHEMA_VERSION,
+  })
+  const activePrompts = [
+    { messageId: 'root', text: 'root', hasAttachments: false, time: 1 },
+    { messageId: 'active', text: 'edited', hasAttachments: false, version: 2, rootMessageId: 'root', time: 2 },
+  ]
+  assert.equal(plugin.pickerSelection(activePrompts).selected.messageId, 'root')
+  assert.equal(plugin.pickerSelection(activePrompts, 'active').selected.messageId, 'active')
+  assert.equal(plugin.pickerSelection(activePrompts, 'missing', 'root').selected.messageId, 'active')
+  assert.deepEqual(plugin.pickerSelection(activePrompts, 'missing'), {
+    selected: undefined,
+    inactive: true,
+  })
   assert.equal(typeof plugin.apply, 'function')
 
   const injections = []

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Operation enhance",
-    "description": "Edit and resend any earlier user or admitted steering message in the current conversation, then use the version arrows to compare revisions. Editing stops the active response, clears queued and steering messages, and replaces all later context. Use /btw during or between turns for a tool-free side thread with independent reasoning effort; consecutive questions stay in a separate right-sidebar history and no BTW message enters the main model context."
+    "description": "Open the edit prompt picker from the composer to revise active-surface user prompts while keeping the append-only log and old branch messages visible. Edited rows are plugin-owned and show a revision badge. Use /btw for a direct, structurally tool-free model request with independent reasoning effort; history comes from command records, follows the current branch, and is bounded by turns and characters."
   }
 }

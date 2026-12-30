@@ -13,12 +13,15 @@ window.__ModuleLoader__.load({
     } = React
 
     const NS = 'operationEnhance'
+    const PROMPT_METADATA_SCHEMA_VERSION = 1
+    const PROJECTION_SCHEMA_VERSION = 1
     const zh = {
       'edit.open': '编辑提示词',
       'edit.revision': '修订 {version}',
       'picker.title': '编辑提示词',
       'picker.close': '关闭',
       'picker.empty': '当前会话没有可编辑的用户提示词。',
+      'picker.inactiveTarget': '该提示词已不在当前活动 surface 上，请选择其他活动提示词。',
       'picker.list': '当前活动提示词',
       'picker.editor': '提示词内容',
       'picker.placeholder': '编辑提示词…',
@@ -46,6 +49,7 @@ window.__ModuleLoader__.load({
       'picker.title': 'Edit prompt',
       'picker.close': 'Close',
       'picker.empty': 'No editable user prompt is active in this conversation.',
+      'picker.inactiveTarget': 'That prompt is no longer on the active surface. Choose another active prompt.',
       'picker.list': 'Active prompts',
       'picker.editor': 'Prompt content',
       'picker.placeholder': 'Edit prompt…',
@@ -191,7 +195,7 @@ window.__ModuleLoader__.load({
       if (typeof source !== 'object' || source === null || Array.isArray(source)) return undefined
       const value = source.operationEnhance
       if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-      if (value.schemaVersion !== 1) return undefined
+      if (value.schemaVersion !== PROMPT_METADATA_SCHEMA_VERSION) return undefined
       if (typeof value.targetMessageId !== 'string' || value.targetMessageId === '') return undefined
       if (typeof value.rootMessageId !== 'string' || value.rootMessageId === '') return undefined
       if (!Number.isSafeInteger(value.version) || value.version < 2) return undefined
@@ -310,10 +314,32 @@ window.__ModuleLoader__.load({
           })))
     }
 
+    function selectPickerPrompt(prompts, targetMessageId, targetRootMessageId) {
+      if (targetMessageId === undefined && targetRootMessageId === undefined) {
+        return { selected: prompts[0], inactive: false }
+      }
+      const direct = targetMessageId === undefined
+        ? undefined
+        : prompts.find(prompt => prompt.messageId === targetMessageId)
+      const related = targetRootMessageId === undefined
+        ? undefined
+        : prompts.find(prompt => prompt.rootMessageId === targetRootMessageId)
+          ?? prompts.find(prompt => prompt.messageId === targetRootMessageId)
+      const selected = direct ?? related
+      return { selected, inactive: selected === undefined }
+    }
+
     function PromptPicker({ sessionId, useProjection, pickerStore, rewind, t }) {
       const picker = useSyncExternalStore(pickerStore.subscribe, pickerStore.getSnapshot, pickerStore.getSnapshot)
       const open = picker.open && picker.sessionId === sessionId
-      const prompts = useProjection('operationEnhance', value => value?.prompts) ?? EMPTY_PROMPTS
+      const projectedPrompts = useProjection('operationEnhance', value => value?.prompts)
+      const prompts = projectedPrompts ?? EMPTY_PROMPTS
+      const projectionReady = projectedPrompts !== undefined
+      const selection = selectPickerPrompt(
+        prompts,
+        picker.targetMessageId,
+        picker.targetRootMessageId,
+      )
       const [selectedId, setSelectedId] = useState()
       const [draft, setDraft] = useState('')
       const [saving, setSaving] = useState(false)
@@ -330,22 +356,19 @@ window.__ModuleLoader__.load({
           setError(undefined)
           return
         }
+        if (!projectionReady) return
         const targetKey = `${picker.targetMessageId ?? ''}\u0000${picker.targetRootMessageId ?? ''}`
         if (initialized.current === targetKey) return
-        const direct = prompts.find(prompt => prompt.messageId === picker.targetMessageId)
-        const related = direct ?? (picker.targetRootMessageId === undefined
-          ? undefined
-          : prompts.find(prompt => (
-            prompt.rootMessageId === picker.targetRootMessageId
-            || prompt.messageId === picker.targetRootMessageId
-          )))
-        const chosen = related ?? prompts[0]
-        if (chosen === undefined) return
+        const nextSelection = selectPickerPrompt(
+          prompts,
+          picker.targetMessageId,
+          picker.targetRootMessageId,
+        )
         initialized.current = targetKey
-        setSelectedId(chosen.messageId)
-        setDraft(chosen.text)
+        setSelectedId(nextSelection.selected?.messageId)
+        setDraft(nextSelection.selected?.text ?? '')
         setError(undefined)
-      }, [open, picker.targetMessageId, picker.targetRootMessageId, prompts])
+      }, [open, projectionReady, picker.targetMessageId, picker.targetRootMessageId, prompts])
 
       useEffect(() => {
         if (!open || selectedId === undefined) return
@@ -355,6 +378,7 @@ window.__ModuleLoader__.load({
       if (!open) return null
 
       const selected = prompts.find(prompt => prompt.messageId === selectedId)
+      const inactiveTarget = projectionReady && selection.inactive && selectedId === undefined
       const canSubmit = selected !== undefined
         && !saving
         && (draft.trim() !== '' || selected.hasAttachments)
@@ -398,7 +422,7 @@ window.__ModuleLoader__.load({
             h('h2', { className: 'oe-picker-title' }, t('picker.title')),
             h(TextButton, { label: t('picker.close'), onClick: close })),
           prompts.length === 0
-            ? h('div', { className: 'oe-picker-empty' }, t('picker.empty'))
+            ? inactiveTarget ? null : h('div', { className: 'oe-picker-empty' }, t('picker.empty'))
             : h('div', { className: 'oe-picker-list', 'aria-label': t('picker.list') },
               prompts.map(prompt => h('button', {
                 key: prompt.messageId,
@@ -412,6 +436,9 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'oe-picker-item-meta' },
                   prompt.version === undefined ? null : h('span', { className: 'oe-revision-badge' }, t('edit.revision', { version: prompt.version })),
                   prompt.hasAttachments ? h('span', null, t('picker.attachments')) : null)))),
+          inactiveTarget
+            ? h('div', { className: 'oe-picker-empty', role: 'status' }, t('picker.inactiveTarget'))
+            : null,
           selected === undefined
             ? null
             : h(Fragment, null,
@@ -623,6 +650,11 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale'],
+      contract: {
+        promptMetadataSchemaVersion: PROMPT_METADATA_SCHEMA_VERSION,
+        projectionSchemaVersion: PROJECTION_SCHEMA_VERSION,
+      },
+      pickerSelection: selectPickerPrompt,
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'operation-enhance: dictionaries')
         const pickerStore = createPickerStore()

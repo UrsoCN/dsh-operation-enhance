@@ -1,25 +1,91 @@
 /** Host half: durable prompt rewind and context-aware side questions for DSH Web. */
 
 import { randomUUID } from 'node:crypto'
+import Schema from '@deepseek-ai/schemastery'
+import {
+  CONFIG_DEFAULTS,
+  CONFIG_KEYS,
+  CONFIG_LIMITS,
+  buildEditedContent,
+  nextEditMetadata,
+  parseBtwInput,
+  parseRewindInput,
+} from './contract.js'
 import {
   btwContinuationMessage,
   btwHistoryMessages,
   btwRequestMessage,
-  buildEditedContent,
   chooseReasoningEffort,
   collectBtwAnswer,
   createWakeMessage,
   findActiveUserPrompt,
-  nextEditMetadata,
   normalizeConfig,
-  parseBtwInput,
-  parseRewindInput,
   removeWakeMessages,
 } from './host-logic.js'
 import { operationEnhanceProjection } from './projection.js'
 
 export const name = 'operation-enhance'
 export const inject = ['commands', 'llm', 'sessions', 'sessionProjections']
+
+const configObjectSchema = Schema.object({
+  btwReasoningEffort: Schema.union([
+    Schema.string().min(1).pattern(/\S/u),
+    Schema.const(null),
+  ]).required(false),
+  btwMaxOutputTokens: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.btwMaxOutputTokens.min)
+    .max(CONFIG_LIMITS.btwMaxOutputTokens.max)
+    .required(false),
+  btwMaxContinuations: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.btwMaxContinuations.min)
+    .max(CONFIG_LIMITS.btwMaxContinuations.max)
+    .required(false),
+  btwHistoryMaxTurns: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.btwHistoryMaxTurns.min)
+    .max(CONFIG_LIMITS.btwHistoryMaxTurns.max)
+    .required(false),
+  btwHistoryMaxChars: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.btwHistoryMaxChars.min)
+    .max(CONFIG_LIMITS.btwHistoryMaxChars.max)
+    .required(false),
+})
+
+/** Loader schema for all supported plugin configuration fields. */
+export const Config = Schema.transform(configObjectSchema, value => {
+  const unknown = Object.keys(value).filter(key => !CONFIG_KEYS.includes(key))
+  if (unknown.length > 0) {
+    throw new TypeError(`Unknown operation-enhance config key${unknown.length === 1 ? '' : 's'}: ${unknown.join(', ')}`)
+  }
+  const numericNull = [
+    'btwMaxOutputTokens',
+    'btwMaxContinuations',
+    'btwHistoryMaxTurns',
+    'btwHistoryMaxChars',
+  ].find(key => value[key] === null)
+  if (numericNull !== undefined) {
+    throw new TypeError(`operation-enhance config.${numericNull} cannot be null`)
+  }
+  const effort = value.btwReasoningEffort === undefined
+    ? CONFIG_DEFAULTS.btwReasoningEffort
+    : value.btwReasoningEffort
+  return {
+    btwReasoningEffort: effort === null ? null : effort.trim(),
+    btwMaxOutputTokens: value.btwMaxOutputTokens,
+    btwMaxContinuations: value.btwMaxContinuations === undefined
+      ? CONFIG_LIMITS.btwMaxContinuations.default
+      : value.btwMaxContinuations,
+    btwHistoryMaxTurns: value.btwHistoryMaxTurns === undefined
+      ? CONFIG_LIMITS.btwHistoryMaxTurns.default
+      : value.btwHistoryMaxTurns,
+    btwHistoryMaxChars: value.btwHistoryMaxChars === undefined
+      ? CONFIG_LIMITS.btwHistoryMaxChars.default
+      : value.btwHistoryMaxChars,
+  }
+}).default({})
 
 const REWIND_USAGE = 'Open a user message in the conversation and choose Edit & resend.'
 const BTW_USAGE = 'Usage: /btw [--effort <id>] <question>'

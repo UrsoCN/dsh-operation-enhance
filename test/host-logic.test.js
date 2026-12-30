@@ -1,23 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  buildEditedContent,
+  editMetadataOf,
+  nextEditMetadata,
+  parseBtwInput,
+  parseRewindInput,
+} from '../contract.js'
+import {
   btwContinuationMessage,
   btwHistoryMessages,
   btwRequestMessage,
-  btwSubagentLabel,
-  buildEditedContent,
   chooseReasoningEffort,
   collectBtwAnswer,
   createWakeMessage,
-  editMetadataOf,
   findActiveUserPrompt,
-  formatBtwSubagentResult,
   isWakeMessage,
-  nextEditMetadata,
   normalizeConfig,
-  parseBtwInput,
-  parseBtwSubagentChildId,
-  parseRewindInput,
   removeWakeMessages,
 } from '../host-logic.js'
 
@@ -48,6 +47,8 @@ test('config defaults to low and validates optional limits', () => {
   assert.throws(() => normalizeConfig({ btwHistoryMaxTurns: 65 }), /integer from 0 to 64/)
   assert.throws(() => normalizeConfig({ btwHistoryMaxChars: -1 }), /integer from 0 to 200000/)
   assert.throws(() => normalizeConfig({ btwHistoryMaxChars: 200001 }), /integer from 0 to 200000/)
+  assert.throws(() => normalizeConfig({ btwMaxContinuations: null }), /integer from 0 to 8/)
+  assert.throws(() => normalizeConfig({ unknownSetting: true }), /Unknown operation-enhance config key/)
 })
 
 test('parses the optional BTW effort flag without consuming the question', () => {
@@ -270,10 +271,6 @@ test('frames BTW as a no-tools side question', () => {
   assert.match(message.content[0].text, /side question/)
   assert.match(message.content[0].text, /Do not call tools/)
   assert.match(message.content[0].text, /Why this API\?/)
-  assert.equal(btwSubagentLabel('  Why   this API?  '), 'BTW: Why this API?')
-  const formatted = formatBtwSubagentResult('child-123', 'low reasoning', undefined)
-  assert.equal(parseBtwSubagentChildId(formatted), 'child-123')
-  assert.equal(parseBtwSubagentChildId('BTW (low reasoning)\n\nplain answer'), undefined)
 })
 
 test('builds and reads durable prompt revision metadata', () => {

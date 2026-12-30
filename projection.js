@@ -1,9 +1,10 @@
 /** Pure Session projection for active prompt revisions. */
 
 import { z } from 'zod'
-import { editMetadataOf } from './host-logic.js'
-
-const PROMPT_VIEW_SCHEMA_VERSION = 1
+import {
+  PROJECTION_SCHEMA_VERSION,
+  editMetadataOf,
+} from './contract.js'
 
 const promptViewSchema = z.object({
   messageId: z.string().min(1),
@@ -20,14 +21,14 @@ const promptStateSchema = promptViewSchema.extend({
 
 /** Persisted projection state schema. */
 export const operationEnhanceStateSchema = z.object({
-  schemaVersion: z.literal(PROMPT_VIEW_SCHEMA_VERSION),
+  schemaVersion: z.literal(PROJECTION_SCHEMA_VERSION),
   nodes: z.array(z.number().int().nonnegative()),
   prompts: z.record(z.string(), promptStateSchema),
 }).strict()
 
 /** Client-visible projection view schema. */
 export const operationEnhanceViewSchema = z.object({
-  schemaVersion: z.literal(PROMPT_VIEW_SCHEMA_VERSION),
+  schemaVersion: z.literal(PROJECTION_SCHEMA_VERSION),
   prompts: z.array(promptViewSchema),
 }).strict()
 
@@ -39,7 +40,7 @@ const viewByPrompts = new WeakMap()
  */
 export function initOperationEnhanceProjection() {
   return {
-    schemaVersion: PROMPT_VIEW_SCHEMA_VERSION,
+    schemaVersion: PROJECTION_SCHEMA_VERSION,
     nodes: [],
     prompts: {},
   }
@@ -136,7 +137,7 @@ export function viewOperationEnhanceProjection(state) {
       time: prompt.time,
     })
   }
-  const view = { schemaVersion: PROMPT_VIEW_SCHEMA_VERSION, prompts }
+  const view = { schemaVersion: PROJECTION_SCHEMA_VERSION, prompts }
   viewByPrompts.set(state.prompts, view)
   return view
 }

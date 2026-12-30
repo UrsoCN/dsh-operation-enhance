@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { PROJECTION_SCHEMA_VERSION } from '../contract.js'
 import {
   applyOperationEnhanceProjection,
   initOperationEnhanceProjection,
@@ -45,7 +46,7 @@ function replacement(seq, text) {
       source: {
         kind: 'user',
         operationEnhance: {
-          schemaVersion: 1,
+          schemaVersion: PROJECTION_SCHEMA_VERSION,
           targetMessageId: 'message-1',
           rootMessageId: 'message-1',
           version: 2,
@@ -60,7 +61,7 @@ test('folds surface appends and keeps the same state and view for ignored events
   state = applyOperationEnhanceProjection(state, userMessage(0, 'message-1', 'first'))
   const view = viewOperationEnhanceProjection(state)
   assert.deepEqual(view, {
-    schemaVersion: 1,
+    schemaVersion: PROJECTION_SCHEMA_VERSION,
     prompts: [{
       messageId: 'message-1',
       text: 'first',
@@ -97,7 +98,7 @@ test('exposes only active human prompts after replacement and supports replay', 
   for (const event of events) state = operationEnhanceProjection.apply(state, event)
 
   assert.deepEqual(operationEnhanceProjection.wire.view(state), {
-    schemaVersion: 1,
+    schemaVersion: PROJECTION_SCHEMA_VERSION,
     prompts: [{
       messageId: 'edited-2',
       text: 'edited',
