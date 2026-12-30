@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Operation enhance",
-    "description": "Open the edit prompt picker from the composer to revise active-surface user prompts while keeping the append-only log and old branch messages visible. Edited rows are plugin-owned and show a revision badge. Use /btw for a direct, structurally tool-free model request with independent reasoning effort; history comes from command records, follows the current branch, and is bounded by turns and characters."
+    "description": "Edit active prompts through the composer picker and use the Reply assistant to generate or enhance an editable draft from active-surface prompts, clipped assistant summaries, and compaction summaries only. Nothing is sent or applied until you choose Apply to composer. /btw remains a direct tool-free request with independent reasoning effort and bounded command-record history."
   }
 }

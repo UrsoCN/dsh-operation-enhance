@@ -51,8 +51,8 @@
 - [x] **实现回复生成**：新增 `/reply-generate` Host 入口，使用紧凑上下文生成可直接编辑的用户回复草稿；不自动发送、不唤醒主 Agent、不写主模型上下文。
 - [x] **实现回复增强**：新增 `/reply-enhance` Host 入口，结合可配置规则、紧凑上下文和当前 Composer 草稿，只返回增强后的提示词文本。
 - [x] **独立模型配置**：为两个功能分别增加 provider/model 配置；缺省继承当前会话模型；成对校验；默认 `replyReasoningEffort: low`，允许 `null`，并支持共享输出上限。
-- [ ] **Composer UI**：增加“生成回复”和“增强提示词”入口及结果预览面板；由用户确认后通过 `inputActions.setDraft()` 应用到 Composer，不静默覆盖现有草稿。
-- [ ] **命令与日志边界**：两个新入口使用隐藏 command view 和 `recordInput:false`；确认生成结果不进入主 Agent surface 或后续完整上下文。
-- [ ] **配置与测试**：扩展 Config schema、contract、配置测试、纯逻辑测试、真实 Session 紧凑上下文测试和 Client slot 注册测试。
-- [ ] **文档与默认规则**：补充默认增强规则、配置示例、provider/model 路由、上下文注入边界和隐私/日志语义；更新 README、locale 元数据。
+- [x] **Composer UI**：增加“生成回复”和“增强提示词”入口及结果预览面板；由用户确认后通过 `inputActions.setDraft()` 应用到 Composer，不静默覆盖现有草稿。
+- [x] **命令与日志边界**：两个新入口使用隐藏 command view 和 `recordInput:false`；确认生成结果不进入主 Agent surface 或后续完整上下文。
+- [x] **配置与测试**：扩展 Config schema、contract、配置测试、纯逻辑测试、真实 Session 紧凑上下文测试和 Client slot 注册测试。
+- [x] **文档与默认规则**：补充默认增强规则、配置示例、provider/model 路由、上下文注入边界和隐私/日志语义；更新 README、locale 元数据。
 - [ ] **最终验收**：运行检查、更新本 TODO、提交、执行 code review，必要时返工并提交 `fix-review:`。

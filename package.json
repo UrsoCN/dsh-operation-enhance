@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Edit active prompts through a composer picker and ask direct tool-free /btw side questions in DSH Web.",
+  "description": "Edit active prompts, generate or enhance editable replies in a composer assistant, and ask direct tool-free /btw side questions in DSH Web.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

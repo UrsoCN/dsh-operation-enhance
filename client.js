@@ -31,6 +31,18 @@ window.__ModuleLoader__.load({
       'picker.saving': '正在重发…',
       'picker.failed': '无法重发',
       'picker.warning': '重发会停止当前回复，清空待发送和 steering 消息，并替换该消息之后的上下文。',
+      'reply.launcher': '回复助手',
+      'reply.title': '回复助手',
+      'reply.generate': '生成回复',
+      'reply.enhance': '润色提示词',
+      'reply.close': '关闭',
+      'reply.result': '可编辑草稿',
+      'reply.placeholder': '生成或润色后的文本会显示在这里。',
+      'reply.emptyDraft': '请先在输入框中写入草稿，再使用润色。',
+      'reply.loading': '正在处理…',
+      'reply.failed': '回复助手失败',
+      'reply.apply': '应用到输入框',
+      'reply.applyHint': '应用会替换当前输入框草稿，不会自动发送。',
       'btw.sidebarTitle': 'BTW 旁支问答',
       'btw.open': '打开 BTW 旁支问答',
       'btw.launcher': 'BTW',
@@ -59,6 +71,18 @@ window.__ModuleLoader__.load({
       'picker.saving': 'Sending…',
       'picker.failed': 'Could not resend',
       'picker.warning': 'Resending stops the current response, clears queued and steering messages, and replaces context after that message.',
+      'reply.launcher': 'Reply assistant',
+      'reply.title': 'Reply assistant',
+      'reply.generate': 'Generate reply',
+      'reply.enhance': 'Enhance prompt',
+      'reply.close': 'Close',
+      'reply.result': 'Editable draft',
+      'reply.placeholder': 'Generated or enhanced text appears here.',
+      'reply.emptyDraft': 'Write a draft in the composer before enhancing.',
+      'reply.loading': 'Working…',
+      'reply.failed': 'Reply assistant failed',
+      'reply.apply': 'Apply to composer',
+      'reply.applyHint': 'Applying replaces the current draft. Nothing is sent.',
       'btw.sidebarTitle': 'BTW side questions',
       'btw.open': 'Open BTW side questions',
       'btw.launcher': 'BTW',
@@ -179,6 +203,86 @@ window.__ModuleLoader__.load({
           emit()
         },
       }
+    }
+
+    function createReplyAssistantStore() {
+      let state = { open: false, sessionId: undefined, nonce: 0 }
+      const listeners = new Set()
+      const emit = () => { for (const listener of listeners) listener() }
+      return {
+        getSnapshot: () => state,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        open(sessionId) {
+          if (state.open && state.sessionId === sessionId) return
+          state = { open: true, sessionId, nonce: state.nonce + 1 }
+          emit()
+        },
+        close() {
+          if (!state.open) return
+          state = { open: false, sessionId: undefined, nonce: state.nonce + 1 }
+          emit()
+        },
+      }
+    }
+
+    function replyCommandLine(kind, draft) {
+      if (kind === 'generate') return '/reply-generate'
+      if (kind === 'enhance') return `/reply-enhance ${draft}`
+      throw new Error(`Unknown reply assistant action: ${String(kind)}`)
+    }
+
+    function interpretReplyCommandResult(response) {
+      if (response?.ok !== true) {
+        const error = response?.error
+        return {
+          ok: false,
+          error: error === undefined
+            ? 'The command failed.'
+            : `${error.message} (${error.code})`,
+        }
+      }
+      const result = response.value?.result
+      if (result === undefined) return { ok: false, error: 'The reply command is unavailable.' }
+      if (result.kind === 'error') return { ok: false, error: result.text ?? 'The reply command failed.' }
+      if (result.kind !== 'success' || typeof result.text !== 'string' || result.text.trim() === '') {
+        return { ok: false, error: 'The reply command returned no text.' }
+      }
+      return { ok: true, text: result.text }
+    }
+
+    function isReplyRequestCurrent(replyState, sessionId, nonce) {
+      return replyState.open && replyState.sessionId === sessionId && replyState.nonce === nonce
+    }
+
+    function applyReplyDraft(inputActions, result) {
+      if (inputActions === undefined || typeof inputActions.setDraft !== 'function') return false
+      if (typeof result !== 'string' || result.trim() === '') return false
+      inputActions.setDraft(result)
+      return true
+    }
+
+    function initialReplyActionState() {
+      return { result: '', loading: false, error: undefined }
+    }
+
+    function transitionReplyAction(state, event) {
+      if (event?.type === 'reset') return initialReplyActionState()
+      if (event?.type === 'start') {
+        return { result: '', loading: true, error: undefined }
+      }
+      if (event?.type === 'edit') {
+        return { ...state, result: event.text, error: undefined }
+      }
+      if (event?.type === 'success') {
+        return { result: event.text, loading: false, error: undefined }
+      }
+      if (event?.type === 'failure') {
+        return { result: '', loading: false, error: event.error }
+      }
+      return state
     }
 
     function TextButton({ label, onClick, disabled = false, className = 'oe-text-button', ariaLabel }) {
@@ -471,6 +575,142 @@ window.__ModuleLoader__.load({
                   }))))))
     }
 
+    function ReplyAssistantPanel({
+      sessionId,
+      useInput,
+      inputActions,
+      replyStore,
+      executeReply,
+      t,
+    }) {
+      const reply = useSyncExternalStore(replyStore.subscribe, replyStore.getSnapshot, replyStore.getSnapshot)
+      const composerDraft = useInput(input => input?.draft ?? '')
+      const open = reply.open && reply.sessionId === sessionId
+      const [action, setAction] = useState(initialReplyActionState)
+      const result = action.result
+      const loading = action.loading
+      const error = action.error
+      const transition = event => {
+        setAction(previous => transitionReplyAction(previous, event))
+      }
+
+      useEffect(() => {
+        if (!open) return
+        setAction(initialReplyActionState())
+      }, [open, reply.nonce, sessionId])
+
+      useEffect(() => () => {
+        const current = replyStore.getSnapshot()
+        if (current.sessionId === sessionId) replyStore.close()
+      }, [replyStore, sessionId])
+
+      const run = async kind => {
+        if (loading) return
+        if (kind === 'enhance' && composerDraft.trim() === '') {
+          transition({ type: 'failure', error: t('reply.emptyDraft') })
+          return
+        }
+        const requestNonce = replyStore.getSnapshot().nonce
+        const line = replyCommandLine(kind, composerDraft)
+        transition({ type: 'start' })
+        let outcome
+        try {
+          outcome = await executeReply(line)
+        } catch (cause) {
+          outcome = {
+            ok: false,
+            error: cause instanceof Error ? cause.message : String(cause),
+          }
+        }
+        if (!isReplyRequestCurrent(replyStore.getSnapshot(), sessionId, requestNonce)) return
+        if (!outcome.ok) {
+          transition({ type: 'failure', error: `${t('reply.failed')}: ${outcome.error}` })
+          return
+        }
+        transition({ type: 'success', text: outcome.text })
+      }
+
+      const apply = () => {
+        if (loading || result.trim() === '') return
+        if (!applyReplyDraft(inputActions, result)) {
+          transition({ type: 'failure', error: t('reply.failed') })
+          return
+        }
+        setAction(initialReplyActionState())
+        replyStore.close()
+      }
+
+      const close = () => {
+        setAction(initialReplyActionState())
+        replyStore.close()
+      }
+      const onKeyDown = event => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        close()
+      }
+
+      if (!open) return null
+      return h('div', { className: 'oe-picker-layer', onKeyDown },
+        h('section', {
+          className: 'oe-picker',
+          role: 'dialog',
+          'aria-modal': 'false',
+          'aria-label': t('reply.title'),
+        },
+          h('div', { className: 'oe-picker-header' },
+            h('h2', { className: 'oe-picker-title' }, t('reply.title')),
+            h(TextButton, { label: t('reply.close'), onClick: close })),
+          h('div', { className: 'oe-picker-editor' },
+            h('div', { className: 'oe-picker-actions' },
+              h(TextButton, {
+                label: t('reply.generate'),
+                onClick: () => { void run('generate') },
+                disabled: loading,
+              }),
+              h(TextButton, {
+                label: t('reply.enhance'),
+                onClick: () => { void run('enhance') },
+                disabled: loading,
+              })),
+            loading
+              ? h('div', { className: 'oe-picker-hint', role: 'status' }, t('reply.loading'))
+              : null,
+            error === undefined
+              ? null
+              : h('div', { className: 'oe-picker-error', role: 'alert' }, error),
+            h('label', { className: 'oe-picker-label' }, t('reply.result')),
+            h('textarea', {
+              className: 'oe-picker-textarea',
+              rows: 5,
+              value: result,
+              disabled: loading,
+              placeholder: t('reply.placeholder'),
+              'aria-label': t('reply.result'),
+              onChange: event => {
+                transition({ type: 'edit', text: event.currentTarget.value })
+              },
+            })),
+          h('div', { className: 'oe-picker-footer' },
+            h('span', { className: 'oe-picker-hint' }, t('reply.applyHint')),
+            h('div', { className: 'oe-picker-actions' },
+              h(TextButton, { label: t('reply.close'), onClick: close }),
+              h(TextButton, {
+                label: t('reply.apply'),
+                onClick: apply,
+                disabled: loading || result.trim() === '',
+              })))))
+    }
+
+    function ReplyAssistantLauncher({ open, t }) {
+      return h(TextButton, {
+        label: t('reply.launcher'),
+        ariaLabel: t('reply.title'),
+        className: 'oe-tool-button',
+        onClick: open,
+      })
+    }
+
     function EditLauncher({ open, t }) {
       return h(TextButton, {
         label: t('edit.open'),
@@ -655,9 +895,40 @@ window.__ModuleLoader__.load({
         projectionSchemaVersion: PROJECTION_SCHEMA_VERSION,
       },
       pickerSelection: selectPickerPrompt,
+      replyAssistant: {
+        commandLine: replyCommandLine,
+        interpretResult: interpretReplyCommandResult,
+        isRequestCurrent: isReplyRequestCurrent,
+        applyDraft: applyReplyDraft,
+        initialActionState: initialReplyActionState,
+        transitionAction: transitionReplyAction,
+        createStore: createReplyAssistantStore,
+      },
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'operation-enhance: dictionaries')
         const pickerStore = createPickerStore()
+        const replyStore = createReplyAssistantStore()
+        const openPicker = (sessionId, targetMessageId, targetRootMessageId) => {
+          replyStore.close()
+          pickerStore.open(sessionId, targetMessageId, targetRootMessageId)
+        }
+        const openReplyAssistant = sessionId => {
+          pickerStore.close()
+          replyStore.open(sessionId)
+        }
+        const executeReply = sessionId => async line => {
+          const commands = ctx.get('remote.commands')
+          if (commands === undefined) return { ok: false, error: 'The command service is unavailable.' }
+          try {
+            const response = await commands.execute(sessionId, line, [])
+            return interpretReplyCommandResult(response)
+          } catch (error) {
+            return {
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            }
+          }
+        }
         const uiConversation = ctx.get('uiConversation')
         if (uiConversation !== undefined) {
           ctx.effect(
@@ -722,7 +993,7 @@ window.__ModuleLoader__.load({
             },
             inject: sessionId => ({
               openPicker: (messageId, rootMessageId) => {
-                pickerStore.open(sessionId, messageId, rootMessageId)
+                openPicker(sessionId, messageId, rootMessageId)
               },
             }),
           }, EditedPromptRow)
@@ -735,6 +1006,14 @@ window.__ModuleLoader__.load({
               key: 'btw',
               inject: () => ({ open: openBtw }),
             }, BtwCommandAutoOpen),
+            ctx.slots.register({
+              name: 'conversation.chat.commandview',
+              key: 'reply-enhance',
+            }, () => null),
+            ctx.slots.register({
+              name: 'conversation.chat.commandview',
+              key: 'reply-generate',
+            }, () => null),
             ctx.slots.register({
               name: 'conversation.chat.commandview',
               key: 'rewind',
@@ -750,7 +1029,7 @@ window.__ModuleLoader__.load({
               order: 0,
               locale: NS,
               inject: sessionId => ({
-                open: () => { pickerStore.open(sessionId) },
+                open: () => { openPicker(sessionId) },
               }),
             }, EditLauncher),
             ctx.slots.register({
@@ -760,21 +1039,43 @@ window.__ModuleLoader__.load({
               locale: NS,
               inject: () => ({ open: openBtw }),
             }, BtwLauncher),
+            ctx.slots.register({
+              name: 'conversation.input.left',
+              id: 'operation-enhance.reply',
+              order: 2,
+              locale: NS,
+              inject: sessionId => ({
+                open: () => { openReplyAssistant(sessionId) },
+              }),
+            }, ReplyAssistantLauncher),
           ]
         })
 
         ctx.slots.inject('conversation.input.overlay', () => {
-          return ctx.slots.register({
-            name: 'conversation.input.overlay',
-            id: 'operation-enhance.prompt-picker',
-            order: 0,
-            locale: NS,
-            inject: sessionId => ({
-              sessionId,
-              pickerStore,
-              rewind: rewind(sessionId),
-            }),
-          }, PromptPicker)
+          return [
+            ctx.slots.register({
+              name: 'conversation.input.overlay',
+              id: 'operation-enhance.prompt-picker',
+              order: 0,
+              locale: NS,
+              inject: sessionId => ({
+                sessionId,
+                pickerStore,
+                rewind: rewind(sessionId),
+              }),
+            }, PromptPicker),
+            ctx.slots.register({
+              name: 'conversation.input.overlay',
+              id: 'operation-enhance.reply-assistant',
+              order: 1,
+              locale: NS,
+              inject: sessionId => ({
+                sessionId,
+                replyStore,
+                executeReply: executeReply(sessionId),
+              }),
+            }, ReplyAssistantPanel),
+          ]
         })
 
         ctx.slots.inject('sidebar.right.pane.tab', () => {

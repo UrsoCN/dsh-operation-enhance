@@ -58,6 +58,7 @@ test('registers a supported-slot Client module without overriding native chat ro
   const definitions = []
   const tabTypes = []
   const openedTabs = []
+  const commandCalls = []
   const listeners = new Map()
   const ctx = {
     effect(callback) { return callback() },
@@ -85,7 +86,14 @@ test('registers a supported-slot Client module without overriding native chat ro
       },
       register(options, component) { return { ...options, component } },
     },
-    remote: { commands: { execute: async () => ({ ok: true, value: { result: { kind: 'success', text: 'ok' } } }) } },
+    remote: {
+      commands: {
+        async execute(sessionId, line, attachments) {
+          commandCalls.push({ sessionId, line, attachments })
+          return { ok: true, value: { result: { kind: 'success', text: 'reply draft' } } }
+        },
+      },
+    },
     uiConversation: {
       events: {
         register(definition) {
@@ -115,7 +123,12 @@ test('registers a supported-slot Client module without overriding native chat ro
   assert.equal(typeof promptFace.openPicker, 'function')
 
   const commandViews = injections.find(entry => entry.key === 'conversation.chat.commandview').registrations
-  assert.deepEqual(commandViews.map(registration => registration.key), ['btw', 'rewind'])
+  assert.deepEqual(commandViews.map(registration => registration.key), [
+    'btw',
+    'reply-enhance',
+    'reply-generate',
+    'rewind',
+  ])
   const btwView = commandViews[0]
   const btwCommandOpen = btwView.inject('session-1')
   assert.equal(typeof btwCommandOpen.open, 'function')
@@ -161,15 +174,79 @@ test('registers a supported-slot Client module without overriding native chat ro
   assert.deepEqual(left.map(registration => registration.id), [
     'operation-enhance.edit',
     'operation-enhance.btw',
+    'operation-enhance.reply',
   ])
   assert.equal(typeof left[0].inject('session-1').open, 'function')
   assert.equal(typeof left[1].inject('session-1').open, 'function')
+  assert.equal(typeof left[2].inject('session-1').open, 'function')
 
-  const picker = injections.find(entry => entry.key === 'conversation.input.overlay').registrations
-  assert.equal(picker.id, 'operation-enhance.prompt-picker')
+  const overlayRegistration = injections.find(entry => entry.key === 'conversation.input.overlay').registrations
+  const inputOverlays = Array.isArray(overlayRegistration) ? overlayRegistration : [overlayRegistration]
+  assert.deepEqual(inputOverlays.map(registration => registration.id), [
+    'operation-enhance.prompt-picker',
+    'operation-enhance.reply-assistant',
+  ])
+  const picker = inputOverlays[0]
   const pickerFace = picker.inject('session-1')
   assert.equal(pickerFace.sessionId, 'session-1')
   assert.equal(typeof pickerFace.rewind, 'function')
+  const replyPanel = inputOverlays[1]
+  const replyFace = replyPanel.inject('session-1')
+  assert.equal(replyFace.sessionId, 'session-1')
+  assert.equal(typeof replyFace.executeReply, 'function')
+
+  const assistant = plugin.replyAssistant
+  assert.equal(assistant.commandLine('generate'), '/reply-generate')
+  assert.equal(assistant.commandLine('enhance', 'raw draft'), '/reply-enhance raw draft')
+  assert.deepEqual(assistant.interpretResult({
+    ok: true,
+    value: { result: { kind: 'success', text: 'reply draft' } },
+  }), { ok: true, text: 'reply draft' })
+  assert.deepEqual(assistant.interpretResult({
+    ok: false,
+    error: { message: 'offline', code: 'network' },
+  }), { ok: false, error: 'offline (network)' })
+  assert.deepEqual(assistant.interpretResult({
+    ok: true,
+    value: { result: { kind: 'error', text: 'failed' } },
+  }), { ok: false, error: 'failed' })
+
+  const replyStore = assistant.createStore()
+  replyStore.open('session-1')
+  const requestNonce = replyStore.getSnapshot().nonce
+  assert.equal(assistant.isRequestCurrent(replyStore.getSnapshot(), 'session-1', requestNonce), true)
+  replyStore.close()
+  assert.equal(assistant.isRequestCurrent(replyStore.getSnapshot(), 'session-1', requestNonce), false)
+  replyStore.open('session-1')
+  assert.equal(assistant.isRequestCurrent(replyStore.getSnapshot(), 'session-1', requestNonce), false)
+
+  const appliedDrafts = []
+  const inputActions = {
+    setDraft(text) { appliedDrafts.push(text) },
+  }
+  assert.deepEqual(await replyFace.executeReply('/reply-generate'), {
+    ok: true,
+    text: 'reply draft',
+  })
+  assert.deepEqual(await replyFace.executeReply('/reply-enhance raw draft'), {
+    ok: true,
+    text: 'reply draft',
+  })
+  assert.deepEqual(commandCalls.slice(-2), [
+    { sessionId: 'session-1', line: '/reply-generate', attachments: [] },
+    { sessionId: 'session-1', line: '/reply-enhance raw draft', attachments: [] },
+  ])
+  assert.deepEqual(appliedDrafts, [])
+  assert.equal(assistant.applyDraft(inputActions, 'reply draft'), true)
+  assert.deepEqual(appliedDrafts, ['reply draft'])
+
+  const originalExecute = ctx.remote.commands.execute
+  ctx.remote.commands.execute = async () => { throw new Error('network down') }
+  assert.deepEqual(await replyFace.executeReply('/reply-generate'), {
+    ok: false,
+    error: 'network down',
+  })
+  ctx.remote.commands.execute = originalExecute
 
   const sidebarBody = injections.find(entry => entry.key === 'sidebar.right.pane.tab').registrations
   assert.equal(sidebarBody.key, '@local/dsh-operation-enhance/btw')
@@ -237,10 +314,61 @@ test('registers a supported-slot Client module without overriding native chat ro
   assert.doesNotMatch(clientSource, /#dsw-icon-|openResource|subagentchat|btwSubagentAddress/)
   assert.doesNotMatch(clientSource, /document\.body|appendChild|display:\s*none/)
   assert.doesNotMatch(clientSource, /command\/executed/)
+  assert.match(clientSource, /useInput\(input => input\?\.draft \?\? ''\)/)
+  assert.match(clientSource, /applyReplyDraft\(inputActions, result\)/)
+  assert.match(clientSource, /inputActions\.setDraft\(result\)/)
+  assert.doesNotMatch(clientSource, /inputActions\.submit/)
 
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(loaded.id, manifest.name)
   assert.equal(manifest.dsh.client.platform, 'web')
   assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'))
   assert.equal(manifest.exports['./client'], './client.js')
+})
+
+test('Reply assistant action state clears stale results on action switch, failure, and reset', async () => {
+  let loaded
+  globalThis.window = {
+    __ModuleLoader__: {
+      load(definition) { loaded = definition },
+    },
+  }
+  try {
+    await import(`../client.js?test=reply-transition-${Date.now()}`)
+  } finally {
+    delete globalThis.window
+  }
+  const plugin = loaded.factory(() => ({ createElement() { return null } }))
+  const assistant = plugin.replyAssistant
+
+  let state = assistant.transitionAction(assistant.initialActionState(), {
+    type: 'success',
+    text: 'old result',
+  })
+  assert.equal(state.result, 'old result')
+  state = assistant.transitionAction(state, { type: 'start' })
+  assert.deepEqual(state, { result: '', loading: true, error: undefined })
+  state = assistant.transitionAction(state, {
+    type: 'failure',
+    error: 'failed request',
+  })
+  assert.deepEqual(state, { result: '', loading: false, error: 'failed request' })
+
+  state = assistant.transitionAction(
+    assistant.transitionAction(assistant.initialActionState(), {
+      type: 'success',
+      text: 'old result',
+    }),
+    { type: 'failure', error: 'empty draft' },
+  )
+  assert.equal(state.result, '')
+
+  state = assistant.transitionAction(
+    assistant.transitionAction(assistant.initialActionState(), {
+      type: 'success',
+      text: 'old result',
+    }),
+    { type: 'reset' },
+  )
+  assert.deepEqual(state, assistant.initialActionState())
 })
