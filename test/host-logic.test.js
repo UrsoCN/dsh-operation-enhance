@@ -8,14 +8,18 @@ import {
   buildEditedContent,
   chooseReasoningEffort,
   collectBtwAnswer,
+  createWakeMessage,
   editMetadataOf,
   findActiveUserPrompt,
   formatBtwSubagentResult,
+  isWakeMessage,
+  listActiveUserPrompts,
   nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
   parseBtwSubagentChildId,
   parseRewindInput,
+  removeWakeMessages,
 } from '../host-logic.js'
 
 test('config defaults to low and validates optional limits', () => {
@@ -23,15 +27,28 @@ test('config defaults to low and validates optional limits', () => {
     btwReasoningEffort: 'low',
     btwMaxOutputTokens: undefined,
     btwMaxContinuations: 2,
+    btwHistoryMaxTurns: 8,
+    btwHistoryMaxChars: 12000,
   })
-  assert.deepEqual(normalizeConfig({ btwReasoningEffort: null, btwMaxOutputTokens: 2048 }), {
+  assert.deepEqual(normalizeConfig({
+    btwReasoningEffort: null,
+    btwMaxOutputTokens: 2048,
+    btwHistoryMaxTurns: 3,
+    btwHistoryMaxChars: 3000,
+  }), {
     btwReasoningEffort: null,
     btwMaxOutputTokens: 2048,
     btwMaxContinuations: 2,
+    btwHistoryMaxTurns: 3,
+    btwHistoryMaxChars: 3000,
   })
   assert.throws(() => normalizeConfig({ btwReasoningEffort: '' }), /non-empty string or null/)
   assert.throws(() => normalizeConfig({ btwMaxOutputTokens: 0 }), /positive safe integer/)
   assert.throws(() => normalizeConfig({ btwMaxContinuations: 9 }), /integer from 0 to 8/)
+  assert.throws(() => normalizeConfig({ btwHistoryMaxTurns: -1 }), /integer from 0 to 64/)
+  assert.throws(() => normalizeConfig({ btwHistoryMaxTurns: 65 }), /integer from 0 to 64/)
+  assert.throws(() => normalizeConfig({ btwHistoryMaxChars: -1 }), /integer from 0 to 200000/)
+  assert.throws(() => normalizeConfig({ btwHistoryMaxChars: 200001 }), /integer from 0 to 200000/)
 })
 
 test('parses the optional BTW effort flag without consuming the question', () => {
@@ -56,6 +73,40 @@ test('parses only a complete rewind payload', () => {
   })
   assert.throws(() => parseRewindInput('{'), /malformed/)
   assert.throws(() => parseRewindInput('{"messageId":"m1"}'), /must be text/)
+})
+
+test('marks and removes only the plugin wake message without changing decision fields', () => {
+  const wake = createWakeMessage('wake-1')
+  const message = {
+    id: 'user-1',
+    role: 'user',
+    content: [{ type: 'text', text: 'hello' }],
+    source: { kind: 'user' },
+  }
+  const context = {
+    id: 'context-1',
+    role: 'user',
+    content: [{ type: 'text', text: 'context' }],
+    source: { kind: 'runtime-context' },
+  }
+  assert.equal(isWakeMessage(wake), true)
+  assert.equal(isWakeMessage(message), false)
+  assert.equal(isWakeMessage({ ...wake, content: [{ type: 'text', text: 'not a wake' }] }), false)
+  const decision = {
+    kind: 'enter',
+    messages: [message, wake, context],
+    startsRequestSeries: true,
+    selection: { provider: 'p', model: 'm' },
+  }
+  const filtered = removeWakeMessages(decision)
+  assert.deepEqual(filtered, {
+    ...decision,
+    messages: [message, context],
+  })
+  const rejected = { kind: 'reject', reason: 'blocked' }
+  assert.equal(removeWakeMessages(rejected), rejected)
+  const unchanged = { kind: 'enter', messages: [message] }
+  assert.equal(removeWakeMessages(unchanged), unchanged)
 })
 
 test('rewinds text while preserving non-text prompt blocks', () => {
@@ -96,6 +147,19 @@ test('collects visible answer text without duplicating deltas or reasoning', asy
   assert.deepEqual(await collectBtwAnswer(chunks()), { text: 'Hello', failure: undefined, finish: 'stop' })
 })
 
+test('preserves exact answer whitespace across model chunks', async () => {
+  async function* chunks() {
+    yield { type: 'text-delta', text: '  hello' }
+    yield { type: 'text-delta', text: ' world  ' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  assert.deepEqual(await collectBtwAnswer(chunks()), {
+    text: '  hello world  ',
+    failure: undefined,
+    finish: 'stop',
+  })
+})
+
 test('reports max-token termination for continuation', async () => {
   async function* chunks() {
     yield { type: 'text-delta', text: 'partial' }
@@ -130,6 +194,75 @@ test('collects prior successful BTW exchanges without touching model context', (
   assert.match(messages[0].content[0].text, /side question/)
   assert.equal(messages[1].content[0].text, 'first answer')
   assert.match(btwContinuationMessage().content[0].text, /Continue/)
+})
+
+test('filters BTW history on replaced branches and skips legacy subagent placeholders', () => {
+  const events = [
+    { type: 'command/run', seq: 1, data: { commandId: 'before', name: 'btw', args: 'before?' } },
+    { type: 'command/done', seq: 2, data: { commandId: 'before', kind: 'success', text: 'BTW (low reasoning)\n\nbefore answer' } },
+    { type: 'user/message', seq: 3, data: { id: 'target', source: { kind: 'user' } } },
+    { type: 'command/run', seq: 4, data: { commandId: 'stale', name: 'btw', args: 'stale?' } },
+    { type: 'command/done', seq: 5, data: { commandId: 'stale', kind: 'success', text: 'BTW (low reasoning)\n\nstale answer' } },
+    {
+      type: 'user/message',
+      seq: 6,
+      surfaceOp: { op: 'replace', startSeq: 3, endSeq: 5 },
+      data: { id: 'replacement', source: { kind: 'user' } },
+    },
+    { type: 'command/run', seq: 7, data: { commandId: 'legacy', name: 'btw', args: 'legacy?' } },
+    {
+      type: 'command/done',
+      seq: 8,
+      data: { commandId: 'legacy', kind: 'success', text: 'BTW (low reasoning) [btw-session:child-1]' },
+    },
+    { type: 'command/run', seq: 9, data: { commandId: 'after', name: 'btw', args: 'after?' } },
+    { type: 'command/done', seq: 10, data: { commandId: 'after', kind: 'success', text: 'BTW (low reasoning)\n\nafter answer' } },
+  ]
+  const messages = btwHistoryMessages(events)
+  assert.deepEqual(messages.map(message => message.id), [
+    'btw-history-question-before',
+    'btw-history-answer-before',
+    'btw-history-question-after',
+    'btw-history-answer-after',
+  ])
+  assert.deepEqual(messages.filter(message => message.role === 'assistant').map(message => message.content[0].text), [
+    'before answer',
+    'after answer',
+  ])
+})
+
+test('bounds BTW history to the newest complete exchanges by turns and characters', () => {
+  function exchange(id, question, answer) {
+    return [
+      { type: 'command/run', seq: Number(id), data: { commandId: id, name: 'btw', args: question } },
+      {
+        type: 'command/done',
+        seq: Number(id) + 1,
+        data: { commandId: id, kind: 'success', text: `BTW (low reasoning)\n\n${answer}` },
+      },
+    ]
+  }
+  const events = [
+    ...exchange('1', 'q1', 'a1'),
+    ...exchange('3', 'q2', 'a2'),
+    ...exchange('5', 'q3', 'a3'),
+    ...exchange('7', 'q4', 'a4'),
+  ]
+  const byTurns = btwHistoryMessages(events, { maxTurns: 2, maxChars: 1000 })
+  assert.deepEqual(byTurns.map(message => message.id), [
+    'btw-history-question-5',
+    'btw-history-answer-5',
+    'btw-history-question-7',
+    'btw-history-answer-7',
+  ])
+  const byChars = btwHistoryMessages(events, { maxTurns: 10, maxChars: 8 })
+  assert.deepEqual(byChars.map(message => message.id), [
+    'btw-history-question-5',
+    'btw-history-answer-5',
+    'btw-history-question-7',
+    'btw-history-answer-7',
+  ])
+  assert.deepEqual(btwHistoryMessages(events, { maxTurns: 0, maxChars: 1000 }), [])
 })
 
 test('frames BTW as a no-tools side question', () => {
@@ -169,6 +302,71 @@ test('builds and reads durable prompt revision metadata', () => {
   })
   assert.equal(editMetadataOf({ kind: 'user', operationEnhance: { ...first, version: 1 } }), undefined)
   assert.equal(editMetadataOf({ kind: 'user', operationEnhance: { ...first, schemaVersion: 0 } }), undefined)
+})
+
+test('lists active human prompts and their revision metadata on the current surface', () => {
+  const events = new Map([
+    [2, {
+      type: 'user/message',
+      seq: 2,
+      time: 100,
+      data: {
+        id: 'message-1',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: 'first' }],
+      },
+    }],
+    [3, { type: 'assistant/message', seq: 3, time: 110, data: {} }],
+    [5, {
+      type: 'user/message',
+      seq: 5,
+      time: 120,
+      data: {
+        id: 'message-2',
+        source: {
+          kind: 'user',
+          operationEnhance: {
+            targetMessageId: 'message-1',
+            rootMessageId: 'message-1',
+            version: 3,
+          },
+        },
+        content: [
+          { type: 'text', text: 'edited' },
+          { type: 'image', attachment: { attachmentId: 'a1' } },
+        ],
+      },
+    }],
+    [6, {
+      type: 'user/message',
+      seq: 6,
+      time: 130,
+      data: { id: 'context-1', source: { kind: 'runtime-context' }, content: [] },
+    }],
+  ])
+  const session = {
+    surface: { nodes: [2, 3, 5, 6] },
+    snapshotEvents(from) { return events.has(from) ? [events.get(from)] : [] },
+  }
+  assert.deepEqual(listActiveUserPrompts(session), {
+    schemaVersion: 1,
+    prompts: [
+      {
+        messageId: 'message-1',
+        text: 'first',
+        hasAttachments: false,
+        time: 100,
+      },
+      {
+        messageId: 'message-2',
+        text: 'edited',
+        hasAttachments: true,
+        version: 3,
+        rootMessageId: 'message-1',
+        time: 120,
+      },
+    ],
+  })
 })
 
 test('finds an active human prompt and includes the full surface tail', () => {

@@ -1,11 +1,16 @@
 /** Pure parsing and request-shaping helpers for the operation-enhance Host plugin. */
 
 const STANDARD_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh']
+const ACTIVE_PROMPT_LIST_SCHEMA_VERSION = 1
+const DEFAULT_BTW_HISTORY_MAX_TURNS = 8
+const DEFAULT_BTW_HISTORY_MAX_CHARS = 12000
+const MAX_BTW_HISTORY_TURNS = 64
+const MAX_BTW_HISTORY_CHARS = 200000
 
 /**
  * Validate the small configuration surface read by this bundle.
  * @param {unknown} input raw Loader row configuration.
- * @returns {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined, btwMaxContinuations: number}} normalized values.
+ * @returns {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined, btwMaxContinuations: number, btwHistoryMaxTurns: number, btwHistoryMaxChars: number}} normalized values.
  */
 export function normalizeConfig(input) {
   if (input === undefined) input = {}
@@ -24,10 +29,28 @@ export function normalizeConfig(input) {
   if (!Number.isSafeInteger(maxContinuations) || maxContinuations < 0 || maxContinuations > 8) {
     throw new TypeError('operation-enhance config.btwMaxContinuations must be an integer from 0 to 8')
   }
+  const historyMaxTurns = input.btwHistoryMaxTurns === undefined
+    ? DEFAULT_BTW_HISTORY_MAX_TURNS
+    : input.btwHistoryMaxTurns
+  if (!Number.isSafeInteger(historyMaxTurns)
+    || historyMaxTurns < 0
+    || historyMaxTurns > MAX_BTW_HISTORY_TURNS) {
+    throw new TypeError(`operation-enhance config.btwHistoryMaxTurns must be an integer from 0 to ${MAX_BTW_HISTORY_TURNS}`)
+  }
+  const historyMaxChars = input.btwHistoryMaxChars === undefined
+    ? DEFAULT_BTW_HISTORY_MAX_CHARS
+    : input.btwHistoryMaxChars
+  if (!Number.isSafeInteger(historyMaxChars)
+    || historyMaxChars < 0
+    || historyMaxChars > MAX_BTW_HISTORY_CHARS) {
+    throw new TypeError(`operation-enhance config.btwHistoryMaxChars must be an integer from 0 to ${MAX_BTW_HISTORY_CHARS}`)
+  }
   return {
     btwReasoningEffort: effort === null ? null : effort.trim(),
     btwMaxOutputTokens: maxTokens,
     btwMaxContinuations: maxContinuations,
+    btwHistoryMaxTurns: historyMaxTurns,
+    btwHistoryMaxChars: historyMaxChars,
   }
 }
 
@@ -69,6 +92,51 @@ export function parseRewindInput(rawInput) {
     throw new TypeError('The replacement prompt must be text.')
   }
   return { messageId: value.messageId, text: value.text }
+}
+
+/**
+ * Build the durable-shaped wake message that only wakes the agent for a committed edit.
+ * The message is owned by an `agent/pre-step` listener and must never be committed.
+ * @param {string} id message identity.
+ * @returns {object} marked user message.
+ */
+export function createWakeMessage(id) {
+  return {
+    id,
+    role: 'user',
+    content: [],
+    source: {
+      kind: 'user',
+      operationEnhance: { wake: true },
+    },
+  }
+}
+
+/**
+ * Test for the plugin-owned wake marker, including its empty wake payload.
+ * @param {unknown} message candidate inbox message.
+ * @returns {boolean} whether this is an uncommitted operation-enhance wake message.
+ */
+export function isWakeMessage(message) {
+  return typeof message === 'object'
+    && message !== null
+    && message.role === 'user'
+    && Array.isArray(message.content)
+    && message.content.length === 0
+    && message.source?.kind === 'user'
+    && message.source.operationEnhance?.wake === true
+}
+
+/**
+ * Remove only wake messages from an accepted pre-step decision.
+ * @param {any} decision downstream pre-step decision.
+ * @returns {any} the original decision when unchanged, otherwise a shallow copy with filtered messages.
+ */
+export function removeWakeMessages(decision) {
+  if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
+  const messages = decision.messages.filter(message => !isWakeMessage(message))
+  if (messages.length === decision.messages.length) return decision
+  return { ...decision, messages }
 }
 
 /**
@@ -183,40 +251,80 @@ export function parseBtwSubagentChildId(text) {
 }
 
 /**
- * Extract successful prior BTW exchanges from durable command records.
+ * Extract successful prior BTW exchanges from durable command records on the current branch.
  * Command records are log-only, so these messages never become main-Agent history.
  * @param {readonly any[]} events complete Session event log.
+ * @param {{maxTurns?: number, maxChars?: number}} [options] history budget.
  * @returns {{role: 'user' | 'assistant', content: {type: 'text', text: string}[], id?: string, source?: unknown}[]} side-thread messages.
  */
-export function btwHistoryMessages(events) {
+export function btwHistoryMessages(events, options = {}) {
+  const maxTurns = options.maxTurns ?? DEFAULT_BTW_HISTORY_MAX_TURNS
+  const maxChars = options.maxChars ?? DEFAULT_BTW_HISTORY_MAX_CHARS
+  const replacedRanges = []
+  for (const event of events) {
+    const surfaceOp = event?.surfaceOp
+    if (surfaceOp?.op !== 'replace' || !Number.isSafeInteger(surfaceOp.startSeq)
+      || !Number.isSafeInteger(event.seq) || event.seq <= surfaceOp.startSeq) continue
+    replacedRanges.push({ afterSeq: surfaceOp.startSeq, beforeSeq: event.seq })
+  }
+  const isStale = seq => Number.isSafeInteger(seq)
+    && replacedRanges.some(range => seq > range.afterSeq && seq < range.beforeSeq)
   const pending = new Map()
-  const messages = []
+  const exchanges = []
   for (const event of events) {
     if (event.type === 'command/run' && event.data?.name === 'btw') {
-      pending.set(event.data.commandId, parseBtwInput(String(event.data.args ?? '')).question)
+      pending.set(event.data.commandId, {
+        seq: event.seq,
+        question: parseBtwInput(String(event.data.args ?? '')).question,
+      })
       continue
     }
     if (event.type !== 'command/done') continue
-    const question = pending.get(event.data?.commandId)
+    const pendingEntry = pending.get(event.data?.commandId)
     pending.delete(event.data?.commandId)
-    if (question === undefined || question === '' || event.data?.kind !== 'success') continue
+    if (pendingEntry === undefined
+      || pendingEntry.question === ''
+      || event.data?.kind !== 'success'
+      || isStale(pendingEntry.seq)
+      || isStale(event.seq)
+      || isLegacyBtwSubagentResult(event.data.text)) continue
     const text = extractBtwAnswerText(event.data.text)
     if (text === '') continue
-    messages.push(
-      {
-        id: `btw-history-question-${String(event.data.commandId)}`,
-        role: 'user',
-        content: btwRequestMessage(question).content,
-      },
-      {
-        id: `btw-history-answer-${String(event.data.commandId)}`,
-        role: 'assistant',
-        source: { kind: 'model', provider: 'btw-history', model: 'btw-history' },
-        content: [{ type: 'text', text }],
-      },
-    )
+    exchanges.push({
+      commandId: event.data.commandId,
+      question: pendingEntry.question,
+      text,
+      characters: pendingEntry.question.length + text.length,
+    })
   }
-  return messages
+
+  const selected = []
+  let usedChars = 0
+  for (let index = exchanges.length - 1; index >= 0 && selected.length < maxTurns; index--) {
+    const exchange = exchanges[index]
+    if (usedChars + exchange.characters > maxChars) break
+    selected.push(exchange)
+    usedChars += exchange.characters
+  }
+  selected.reverse()
+  return selected.flatMap(exchange => [
+    {
+      id: `btw-history-question-${String(exchange.commandId)}`,
+      role: 'user',
+      content: btwRequestMessage(exchange.question).content,
+    },
+    {
+      id: `btw-history-answer-${String(exchange.commandId)}`,
+      role: 'assistant',
+      source: { kind: 'model', provider: 'btw-history', model: 'btw-history' },
+      content: [{ type: 'text', text: exchange.text }],
+    },
+  ])
+}
+
+/** Whether a persisted result is the legacy fork-subagent placeholder rather than an answer. */
+function isLegacyBtwSubagentResult(text) {
+  return /^BTW \([^)\n]+\) \[btw-session:[^\]\s]+\](?:\s|$)/u.test(String(text ?? ''))
 }
 
 /**
@@ -259,7 +367,7 @@ export async function collectBtwAnswer(stream) {
       }
     }
   }
-  return { text: blockText === '' ? deltaText.trim() : blockText.trim(), failure, finish }
+  return { text: blockText === '' ? deltaText : blockText, failure, finish }
 }
 
 /**
@@ -312,6 +420,36 @@ export function nextEditMetadata(source, targetMessageId) {
     rootMessageId: previous?.rootMessageId ?? targetMessageId,
     version: previous === undefined ? 2 : previous.version + 1,
   }
+}
+
+/**
+ * List active human-authored prompts on the current Session surface.
+ * @param {{surface: {nodes: readonly number[]}, snapshotEvents(from?: number, to?: number): readonly any[]}} session live Session.
+ * @returns {{schemaVersion: number, prompts: {messageId: string, text: string, hasAttachments: boolean, version?: number, rootMessageId?: string, time: number}[]}} versioned prompt list.
+ */
+export function listActiveUserPrompts(session) {
+  const prompts = []
+  for (const seq of session.surface.nodes) {
+    const event = session.snapshotEvents(seq, seq + 1)[0]
+    if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
+    if (typeof event.data.id !== 'string' || event.data.id === '') continue
+    const content = Array.isArray(event.data.content) ? event.data.content : []
+    const metadata = editMetadataOf(event.data.source)
+    prompts.push({
+      messageId: event.data.id,
+      text: content
+        .filter(block => block?.type === 'text' && typeof block.text === 'string')
+        .map(block => block.text)
+        .join(''),
+      hasAttachments: content.some(block => block?.type === 'image' || block?.type === 'file'),
+      ...(metadata === undefined ? {} : {
+        version: metadata.version,
+        rootMessageId: metadata.rootMessageId,
+      }),
+      time: event.time,
+    })
+  }
+  return { schemaVersion: ACTIVE_PROMPT_LIST_SCHEMA_VERSION, prompts }
 }
 
 /**

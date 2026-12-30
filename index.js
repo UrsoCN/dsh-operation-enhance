@@ -5,16 +5,17 @@ import {
   btwContinuationMessage,
   btwHistoryMessages,
   btwRequestMessage,
-  btwSubagentLabel,
   buildEditedContent,
   chooseReasoningEffort,
   collectBtwAnswer,
+  createWakeMessage,
   findActiveUserPrompt,
-  formatBtwSubagentResult,
+  listActiveUserPrompts,
   nextEditMetadata,
   normalizeConfig,
   parseBtwInput,
   parseRewindInput,
+  removeWakeMessages,
 } from './host-logic.js'
 
 export const name = 'operation-enhance'
@@ -22,6 +23,9 @@ export const inject = ['commands', 'llm', 'sessions']
 
 const REWIND_USAGE = 'Open a user message in the conversation and choose Edit & resend.'
 const BTW_USAGE = 'Usage: /btw [--effort <id>] <question>'
+const REWIND_IDLE_TIMEOUT_MS = 10_000
+const ACTIVE_REWIND_LOCKED = 'Another prompt edit is already in progress for this conversation.'
+const EDIT_CANCELLED = 'Prompt edit was cancelled.'
 const activeRewinds = new Set()
 
 /**
@@ -31,6 +35,8 @@ const activeRewinds = new Set()
  */
 export function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig)
+
+  ctx.on('agent/pre-step', async (_payload, next) => removeWakeMessages(await next()))
 
   ctx.effect(() => ctx.commands.register({
     name: 'rewind',
@@ -47,6 +53,47 @@ export function apply(ctx, rawConfig) {
   }), 'operation-enhance: btw command')
 }
 
+class RewindWaitError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'RewindWaitError'
+  }
+}
+
+/**
+ * Wait for an Agent to become quiescent, honoring cancellation and a bounded wait.
+ * @param {{whenIdle(): Promise<void>}} agent live Agent.
+ * @param {AbortSignal | undefined} signal command cancellation signal.
+ * @param {number} [timeoutMs] idle wait timeout.
+ * @returns {Promise<void>} resolves when idle.
+ */
+export function waitForAgentIdle(agent, signal, timeoutMs = REWIND_IDLE_TIMEOUT_MS) {
+  if (signal?.aborted) return Promise.reject(new RewindWaitError(EDIT_CANCELLED))
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let timer
+    const onAbort = () => finish(new RewindWaitError(EDIT_CANCELLED))
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const finish = error => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (error === undefined) resolve()
+      else reject(error)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(() => {
+      finish(new RewindWaitError('Timed out waiting for the conversation to become idle.'))
+    }, timeoutMs)
+    Promise.resolve()
+      .then(() => agent.whenIdle())
+      .then(() => { finish() }, error => { finish(error) })
+  })
+}
+
 /**
  * Replace one active user prompt and every later surface node, then start a fresh turn.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
@@ -54,6 +101,13 @@ export function apply(ctx, rawConfig) {
  * @returns {Promise<import('@deepseek-ai/dsh-commands').CommandResult>} command outcome.
  */
 async function rewindPrompt(ctx, invocation) {
+  if (invocation.rawInput.trim() === '--list') {
+    return {
+      kind: 'success',
+      text: JSON.stringify(listActiveUserPrompts(invocation.agent.session)),
+    }
+  }
+
   let request
   try {
     request = parseRewindInput(invocation.rawInput)
@@ -65,56 +119,58 @@ async function rewindPrompt(ctx, invocation) {
   const session = agent.session
   const lockKey = agent.id ?? session
   if (activeRewinds.has(lockKey)) {
-    return { kind: 'error', text: 'Another prompt edit is already in progress for this conversation.' }
+    return { kind: 'error', text: ACTIVE_REWIND_LOCKED }
   }
   activeRewinds.add(lockKey)
   try {
-    if (agent.status === 'running') {
-      agent.cancel({ kind: 'user' })
-      await agent.whenIdle()
-    }
+    if (invocation.signal.aborted) return { kind: 'error', text: EDIT_CANCELLED }
+    if (agent.status === 'running') agent.cancel({ kind: 'user' })
+    await waitForAgentIdle(agent, invocation.signal)
+    if (invocation.signal.aborted) return { kind: 'error', text: EDIT_CANCELLED }
 
-    const target = findActiveUserPrompt(session, request.messageId)
-    if (target === undefined) {
-      return {
-        kind: 'error',
-        text: 'That message is no longer an active user prompt. Open the conversation and choose another message to edit.',
+    return await agent.runMaintenance(async maintenanceSignal => {
+      if (invocation.signal.aborted || maintenanceSignal.aborted) {
+        return { kind: 'error', text: EDIT_CANCELLED }
       }
-    }
+      const target = findActiveUserPrompt(session, request.messageId)
+      if (target === undefined) {
+        return {
+          kind: 'error',
+          text: 'That message is no longer an active user prompt. Open the conversation and choose another message to edit.',
+        }
+      }
 
-    const content = buildEditedContent(target.event.data.content, request.text)
-    const hasAttachments = target.event.data.content.some(block => (
-      typeof block === 'object' && block !== null && (block.type === 'image' || block.type === 'file')
-    ))
-    if (request.text.trim() === '' && !hasAttachments) {
-      return { kind: 'error', text: 'A prompt needs text or at least one attachment.' }
-    }
+      const content = buildEditedContent(target.event.data.content, request.text)
+      const hasAttachments = target.event.data.content.some(block => (
+        typeof block === 'object' && block !== null && (block.type === 'image' || block.type === 'file')
+      ))
+      if (request.text.trim() === '' && !hasAttachments) {
+        return { kind: 'error', text: 'A prompt needs text or at least one attachment.' }
+      }
 
-    session.append('user/message', {
-      id: randomUUID(),
-      role: 'user',
-      content,
-      source: {
-        ...target.event.data.source,
-        operationEnhance: nextEditMetadata(target.event.data.source, request.messageId),
-      },
-    }, {
-      surfaceOp: { op: 'replace', startSeq: target.targetSeq, endSeq: target.tailSeq },
-      sourceEventSeqs: target.shadowedSeqs,
+      agent.inbox.clear()
+      session.append('user/message', {
+        id: randomUUID(),
+        role: 'user',
+        content,
+        source: {
+          ...target.event.data.source,
+          operationEnhance: nextEditMetadata(target.event.data.source, request.messageId),
+        },
+      }, {
+        surfaceOp: { op: 'replace', startSeq: target.targetSeq, endSeq: target.tailSeq },
+        sourceEventSeqs: target.shadowedSeqs,
+      })
+      await ctx.sessions.flush(session)
+
+      agent.followup(createWakeMessage(randomUUID()))
+      return {
+        kind: 'success',
+        text: 'Prompt replaced. Regenerating the conversation from the edited message.',
+      }
     })
-    await ctx.sessions.flush(session)
-
-    agent.followup({
-      id: randomUUID(),
-      role: 'user',
-      content: [],
-      source: { kind: 'user' },
-    })
-    return {
-      kind: 'success',
-      text: 'Prompt replaced. Regenerating the conversation from the edited message.',
-    }
   } catch (error) {
+    if (error instanceof RewindWaitError) return { kind: 'error', text: error.message }
     return { kind: 'error', text: `Could not edit the prompt: ${messageOf(error)}` }
   } finally {
     activeRewinds.delete(lockKey)
@@ -124,7 +180,7 @@ async function rewindPrompt(ctx, invocation) {
 /**
  * Answer a side question against the current Session history without waking or steering its Agent.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
- * @param {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined}} config normalized plugin config.
+ * @param {ReturnType<typeof normalizeConfig>} config normalized plugin config.
  * @param {import('@deepseek-ai/dsh-commands').CommandInvocation} invocation command invocation.
  * @returns {Promise<import('@deepseek-ai/dsh-commands').CommandResult>} answer or failure.
  */
@@ -146,32 +202,11 @@ async function askBtw(ctx, config, invocation) {
     const requested = parsed.requestedEffort ?? config.btwReasoningEffort
     const chosen = chooseReasoningEffort(info.reasoning?.efforts, requested)
     const route = chosen.effort === null ? 'default reasoning' : `${chosen.effort} reasoning`
-    const subagents = ctx.get('subagents')
-    if (typeof subagents?.startActivation === 'function') {
-      try {
-        const activation = await subagents.startActivation({
-          provider: 'fork',
-          label: btwSubagentLabel(parsed.question),
-          prompt: btwRequestMessage(parsed.question).content,
-          parent: invocation.agent,
-          signal: invocation.signal,
-          delivery: 'caller',
-          agentOptions: {
-            ...chosen.effort === null ? {} : { reasoningEffort: chosen.effort },
-            ...config.btwMaxOutputTokens === undefined ? {} : { maxTokens: config.btwMaxOutputTokens },
-          },
-        })
-        activation.result.catch(() => {})
-        return {
-          kind: 'success',
-          text: formatBtwSubagentResult(activation.childId, route, chosen.note),
-        }
-      } catch (error) {
-        if (invocation.signal.aborted) return { kind: 'error', text: 'BTW was stopped.' }
-      }
-    }
     const mainHistory = invocation.agent.session.deriveMessages()
-    const btwHistory = btwHistoryMessages(invocation.agent.session.snapshotEvents())
+    const btwHistory = btwHistoryMessages(invocation.agent.session.snapshotEvents(), {
+      maxTurns: config.btwHistoryMaxTurns,
+      maxChars: config.btwHistoryMaxChars,
+    })
     const messages = [...mainHistory, ...btwHistory, btwRequestMessage(parsed.question)]
     let answerText = ''
     let finish = 'stop'
@@ -183,7 +218,6 @@ async function askBtw(ctx, config, invocation) {
         ...chosen.effort === null ? {} : { reasoningEffort: chosen.effort },
         ...config.btwMaxOutputTokens === undefined ? {} : { maxTokens: config.btwMaxOutputTokens },
         messages,
-        toolHistory: invocation.agent.session.toolHistory(),
         sessionId: invocation.agent.id,
         signal: invocation.signal,
         purpose: 'btw',
@@ -191,7 +225,7 @@ async function askBtw(ctx, config, invocation) {
       if (answer.failure !== undefined) return { kind: 'error', text: `BTW failed: ${answer.failure}` }
       answerText += answer.text
       finish = answer.finish ?? 'stop'
-      if (finish !== 'max-tokens' || continuations >= config.btwMaxContinuations) break
+      if (finish !== 'max-tokens' || answer.text === '' || continuations >= config.btwMaxContinuations) break
       continuations++
       messages.push({
         id: randomUUID(),
@@ -201,7 +235,7 @@ async function askBtw(ctx, config, invocation) {
       }, btwContinuationMessage())
     }
 
-    if (answerText === '') {
+    if (answerText.trim() === '') {
       return { kind: 'error', text: 'BTW returned no text answer.' }
     }
     const truncated = finish === 'max-tokens'
