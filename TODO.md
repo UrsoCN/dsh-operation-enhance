@@ -56,3 +56,8 @@
 - [x] **配置与测试**：扩展 Config schema、contract、配置测试、纯逻辑测试、真实 Session 紧凑上下文测试和 Client slot 注册测试。
 - [x] **文档与默认规则**：补充默认增强规则、配置示例、provider/model 路由、上下文注入边界和隐私/日志语义；更新 README、locale 元数据。
 - [x] **最终验收**：运行检查、更新本 TODO、提交并执行最终 code review；最终审查未发现新的阻塞缺陷。
+
+## 2026-12-30 `/btw` 侧栏打开回归
+
+- [x] **补齐快速完成时的侧栏兜底**：pending `command/run` 行出现时立即打开 BTW 侧栏；若命令在行首次渲染前已完成，则通过本浏览器提交的 `command/executed` 事件再打开一次，禁止历史行回放时自动打开。
+- [ ] **验证安装后的浏览器加载**：确认刷新 Web 页面后插件 Client slot 出现在 `conversation.input.left`、`sidebar.right.pane.tab` 和 `conversation.chat.commandview`；当前已确认未刷新页面只加载了 Host 半部分。

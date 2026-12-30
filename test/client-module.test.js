@@ -60,8 +60,15 @@ test('registers a supported-slot Client module without overriding native chat ro
   const openedTabs = []
   const commandCalls = []
   const listeners = new Map()
+  const effectDisposers = []
+  const visibleTabs = new Set()
+  let disposedTabRegistrations = 0
   const ctx = {
-    effect(callback) { return callback() },
+    effect(callback, label) {
+      const dispose = callback()
+      if (typeof dispose === 'function') effectDisposers.push({ label, dispose })
+      return dispose
+    },
     inject(_names, callback) {
       callback(this)
       return () => {}
@@ -73,7 +80,9 @@ test('registers a supported-slot Client module without overriding native chat ro
     },
     on(name, callback) {
       listeners.set(name, callback)
-      return () => {}
+      return () => {
+        if (listeners.get(name) === callback) listeners.delete(name)
+      }
     },
     locale: {
       register() { return () => {} },
@@ -105,11 +114,14 @@ test('registers a supported-slot Client module without overriding native chat ro
     sidebarRightTabs: {
       register(definition) {
         tabTypes.push(definition)
-        return () => {}
+        return () => { disposedTabRegistrations++ }
       },
     },
     sidebarRight: {
-      openTab(kind) { openedTabs.push(kind) },
+      openTab(kind) {
+        openedTabs.push(kind)
+        visibleTabs.add(kind)
+      },
     },
   }
   plugin.apply(ctx)
@@ -132,9 +144,16 @@ test('registers a supported-slot Client module without overriding native chat ro
   const btwView = commandViews[0]
   const btwCommandOpen = btwView.inject('session-1')
   assert.equal(typeof btwCommandOpen.open, 'function')
-  btwCommandOpen.open()
+  assert.equal(listeners.has('command/executed'), true)
+  const commandExecuted = listeners.get('command/executed')
+  commandExecuted('session-1', 'btw', { kind: 'success' })
   assert.deepEqual(openedTabs, ['operation-enhance-btw'])
-  assert.equal(listeners.has('command/executed'), false)
+  assert.deepEqual([...visibleTabs], ['operation-enhance-btw'])
+  commandExecuted('session-1', 'rewind', { kind: 'success' })
+  assert.deepEqual(openedTabs, ['operation-enhance-btw'])
+  btwCommandOpen.open()
+  assert.deepEqual(openedTabs, ['operation-enhance-btw', 'operation-enhance-btw'])
+  assert.deepEqual([...visibleTabs], ['operation-enhance-btw'])
 
   const renderCommandView = (props, ref) => {
     effects.length = 0
@@ -313,11 +332,19 @@ test('registers a supported-slot Client module without overriding native chat ro
   assert.doesNotMatch(clientSource, /data-chat-flow|editVisibilityCss|VersionSwitcher|priority:\s*-1/)
   assert.doesNotMatch(clientSource, /#dsw-icon-|openResource|subagentchat|btwSubagentAddress/)
   assert.doesNotMatch(clientSource, /document\.body|appendChild|display:\s*none/)
-  assert.doesNotMatch(clientSource, /command\/executed/)
+  assert.match(clientSource, /command\/executed/)
   assert.match(clientSource, /useInput\(input => input\?\.draft \?\? ''\)/)
   assert.match(clientSource, /applyReplyDraft\(inputActions, result\)/)
   assert.match(clientSource, /inputActions\.setDraft\(result\)/)
   assert.doesNotMatch(clientSource, /inputActions\.submit/)
+
+  const observerEffect = effectDisposers.find(entry => (
+    entry.label === 'operation-enhance: BTW sidebar tab and command observer'
+  ))
+  assert.ok(observerEffect)
+  observerEffect.dispose()
+  assert.equal(listeners.has('command/executed'), false)
+  assert.equal(disposedTabRegistrations, 1)
 
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(loaded.id, manifest.name)

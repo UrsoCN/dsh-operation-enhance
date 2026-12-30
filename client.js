@@ -951,28 +951,41 @@ window.__ModuleLoader__.load({
           if (!sidebarReady) return
           ctx.get('sidebarRight')?.openTab(BTW_TAB_KIND)
         }
+        const observeBtwExecuted = (_sessionId, commandName) => {
+          if (commandName === 'btw') openBtw()
+        }
         if (tabs !== undefined) {
           const t = ctx.locale.bind(NS)
-          ctx.effect(() => tabs.register({
-            id: BTW_TAB_ID,
-            kind: BTW_TAB_KIND,
-            title: () => t('btw.sidebarTitle'),
-          }), 'operation-enhance: BTW sidebar tab')
+          ctx.effect(() => {
+            const disposeTab = tabs.register({
+              id: BTW_TAB_ID,
+              kind: BTW_TAB_KIND,
+              title: () => t('btw.sidebarTitle'),
+            })
+            const disposeExecuted = ctx.on('command/executed', observeBtwExecuted)
+            return () => {
+              sidebarReady = false
+              disposeExecuted()
+              disposeTab()
+            }
+          }, 'operation-enhance: BTW sidebar tab and command observer')
         } else {
           ctx.inject(['sidebarRightTabs'], scope => {
             const t = ctx.locale.bind(NS)
             scope.effect(() => {
               sidebarReady = true
-              const dispose = scope.sidebarRightTabs.register({
+              const disposeTab = scope.sidebarRightTabs.register({
                 id: BTW_TAB_ID,
                 kind: BTW_TAB_KIND,
                 title: () => t('btw.sidebarTitle'),
               })
+              const disposeExecuted = scope.on('command/executed', observeBtwExecuted)
               return () => {
                 sidebarReady = false
-                dispose()
+                disposeExecuted()
+                disposeTab()
               }
-            }, 'operation-enhance: BTW sidebar tab')
+            }, 'operation-enhance: BTW sidebar tab and command observer')
           })
         }
 
