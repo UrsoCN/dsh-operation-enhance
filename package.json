@@ -14,6 +14,7 @@
     "index.js",
     "contract.js",
     "host-logic.js",
+    "reply-logic.js",
     "projection.js",
     "client.js",
     "cordis.patch.yml",
@@ -23,7 +24,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node --check index.js && node --check contract.js && node --check host-logic.js && node --check projection.js && node --check client.js && npm test"
+    "check": "node --check index.js && node --check contract.js && node --check host-logic.js && node --check reply-logic.js && node --check projection.js && node --check client.js && npm test"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.19.0",

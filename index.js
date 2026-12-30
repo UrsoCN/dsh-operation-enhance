@@ -6,8 +6,12 @@ import {
   CONFIG_DEFAULTS,
   CONFIG_KEYS,
   CONFIG_LIMITS,
+  REPLY_ROUTE_FIELDS,
+  assertCompleteReplyRoute,
   buildEditedContent,
   nextEditMetadata,
+  normalizeOptionalConfigString,
+  normalizeReplyEnhancementRules,
   parseBtwInput,
   parseRewindInput,
 } from './contract.js'
@@ -23,15 +27,23 @@ import {
   removeWakeMessages,
 } from './host-logic.js'
 import { operationEnhanceProjection } from './projection.js'
+import {
+  buildReplyEnhancementPrompt,
+  buildReplyGenerationPrompt,
+  collectCompactReplyContext,
+  resolveReplyRoute,
+} from './reply-logic.js'
 
 export const name = 'operation-enhance'
 export const inject = ['commands', 'llm', 'sessions', 'sessionProjections']
 
+const effortSchema = Schema.union([
+  Schema.string().min(1).pattern(/\S/u),
+  Schema.const(null),
+]).required(false)
+const optionalReplyTextSchema = Schema.string().min(1).pattern(/\S/u).required(false)
 const configObjectSchema = Schema.object({
-  btwReasoningEffort: Schema.union([
-    Schema.string().min(1).pattern(/\S/u),
-    Schema.const(null),
-  ]).required(false),
+  btwReasoningEffort: effortSchema,
   btwMaxOutputTokens: Schema.number()
     .step(1)
     .min(CONFIG_LIMITS.btwMaxOutputTokens.min)
@@ -52,6 +64,42 @@ const configObjectSchema = Schema.object({
     .min(CONFIG_LIMITS.btwHistoryMaxChars.min)
     .max(CONFIG_LIMITS.btwHistoryMaxChars.max)
     .required(false),
+  replyGenerationProvider: optionalReplyTextSchema,
+  replyGenerationModel: optionalReplyTextSchema,
+  replyEnhancementProvider: optionalReplyTextSchema,
+  replyEnhancementModel: optionalReplyTextSchema,
+  replyReasoningEffort: effortSchema,
+  replyMaxOutputTokens: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.replyMaxOutputTokens.min)
+    .max(CONFIG_LIMITS.replyMaxOutputTokens.max)
+    .required(false),
+  replyContextMaxChars: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.replyContextMaxChars.min)
+    .max(CONFIG_LIMITS.replyContextMaxChars.max)
+    .required(false),
+  replyContextMaxItems: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.replyContextMaxItems.min)
+    .max(CONFIG_LIMITS.replyContextMaxItems.max)
+    .required(false),
+  replyContextMaxItemChars: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.replyContextMaxItemChars.min)
+    .max(CONFIG_LIMITS.replyContextMaxItemChars.max)
+    .required(false),
+  replyContextMaxAssistantChars: Schema.number()
+    .step(1)
+    .min(CONFIG_LIMITS.replyContextMaxAssistantChars.min)
+    .max(CONFIG_LIMITS.replyContextMaxAssistantChars.max)
+    .required(false),
+  replyEnhancementRules: Schema.array(
+    Schema.string().min(1).pattern(/\S/u).max(CONFIG_LIMITS.replyEnhancementRules.maxItemChars),
+  ).min(CONFIG_LIMITS.replyEnhancementRules.minItems)
+    .max(CONFIG_LIMITS.replyEnhancementRules.maxItems)
+    .default(undefined)
+    .required(false),
 })
 
 /** Loader schema for all supported plugin configuration fields. */
@@ -65,13 +113,39 @@ export const Config = Schema.transform(configObjectSchema, value => {
     'btwMaxContinuations',
     'btwHistoryMaxTurns',
     'btwHistoryMaxChars',
+    'replyMaxOutputTokens',
+    'replyContextMaxChars',
+    'replyContextMaxItems',
+    'replyContextMaxItemChars',
+    'replyContextMaxAssistantChars',
   ].find(key => value[key] === null)
   if (numericNull !== undefined) {
     throw new TypeError(`operation-enhance config.${numericNull} cannot be null`)
   }
+  const replyGenerationProvider = normalizeOptionalConfigString(
+    value.replyGenerationProvider,
+    REPLY_ROUTE_FIELDS.generation.provider,
+  )
+  const replyGenerationModel = normalizeOptionalConfigString(
+    value.replyGenerationModel,
+    REPLY_ROUTE_FIELDS.generation.model,
+  )
+  const replyEnhancementProvider = normalizeOptionalConfigString(
+    value.replyEnhancementProvider,
+    REPLY_ROUTE_FIELDS.enhancement.provider,
+  )
+  const replyEnhancementModel = normalizeOptionalConfigString(
+    value.replyEnhancementModel,
+    REPLY_ROUTE_FIELDS.enhancement.model,
+  )
+  assertCompleteReplyRoute(replyGenerationProvider, replyGenerationModel, 'reply generation')
+  assertCompleteReplyRoute(replyEnhancementProvider, replyEnhancementModel, 'reply enhancement')
   const effort = value.btwReasoningEffort === undefined
     ? CONFIG_DEFAULTS.btwReasoningEffort
     : value.btwReasoningEffort
+  const replyReasoningEffort = value.replyReasoningEffort === undefined
+    ? CONFIG_DEFAULTS.replyReasoningEffort
+    : value.replyReasoningEffort
   return {
     btwReasoningEffort: effort === null ? null : effort.trim(),
     btwMaxOutputTokens: value.btwMaxOutputTokens,
@@ -84,6 +158,25 @@ export const Config = Schema.transform(configObjectSchema, value => {
     btwHistoryMaxChars: value.btwHistoryMaxChars === undefined
       ? CONFIG_LIMITS.btwHistoryMaxChars.default
       : value.btwHistoryMaxChars,
+    replyGenerationProvider,
+    replyGenerationModel,
+    replyEnhancementProvider,
+    replyEnhancementModel,
+    replyReasoningEffort: replyReasoningEffort === null ? null : replyReasoningEffort.trim(),
+    replyMaxOutputTokens: value.replyMaxOutputTokens,
+    replyContextMaxChars: value.replyContextMaxChars === undefined
+      ? CONFIG_LIMITS.replyContextMaxChars.default
+      : value.replyContextMaxChars,
+    replyContextMaxItems: value.replyContextMaxItems === undefined
+      ? CONFIG_LIMITS.replyContextMaxItems.default
+      : value.replyContextMaxItems,
+    replyContextMaxItemChars: value.replyContextMaxItemChars === undefined
+      ? CONFIG_LIMITS.replyContextMaxItemChars.default
+      : value.replyContextMaxItemChars,
+    replyContextMaxAssistantChars: value.replyContextMaxAssistantChars === undefined
+      ? CONFIG_LIMITS.replyContextMaxAssistantChars.default
+      : value.replyContextMaxAssistantChars,
+    replyEnhancementRules: normalizeReplyEnhancementRules(value.replyEnhancementRules),
   }
 }).default({})
 
@@ -118,6 +211,21 @@ export async function apply(ctx, rawConfig) {
     input: { hint: '[--effort <id>] <question>' },
     handler: invocation => askBtw(ctx, config, invocation),
   }), 'operation-enhance: btw command')
+
+  ctx.effect(() => ctx.commands.register({
+    name: 'reply-generate',
+    description: 'Draft the user\'s next message from compact conversation context',
+    recordInput: false,
+    handler: invocation => runReplyCommand(ctx, config, invocation, 'generation'),
+  }), 'operation-enhance: reply generation command')
+
+  ctx.effect(() => ctx.commands.register({
+    name: 'reply-enhance',
+    description: 'Rewrite the current Composer draft into a clearer prompt',
+    input: { hint: '<draft>' },
+    recordInput: false,
+    handler: invocation => runReplyCommand(ctx, config, invocation, 'enhancement'),
+  }), 'operation-enhance: reply enhancement command')
 }
 
 class RewindWaitError extends Error {
@@ -311,6 +419,67 @@ async function askBtw(ctx, config, invocation) {
   } catch (error) {
     if (invocation.signal.aborted) return { kind: 'error', text: 'BTW was stopped.' }
     return { kind: 'error', text: `BTW failed: ${messageOf(error)}` }
+  }
+}
+
+/**
+ * Generate an editable reply draft or enhance a Composer draft without touching Session state.
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
+ * @param {ReturnType<typeof normalizeConfig>} config normalized plugin config.
+ * @param {import('@deepseek-ai/dsh-commands').CommandInvocation} invocation command invocation.
+ * @param {'generation' | 'enhancement'} kind reply operation kind.
+ * @returns {Promise<import('@deepseek-ai/dsh-commands').CommandResult>} answer or failure.
+ */
+async function runReplyCommand(ctx, config, invocation, kind) {
+  const enhancement = kind === 'enhancement'
+  const label = enhancement ? 'Reply enhancement' : 'Reply generation'
+  const rawInput = String(invocation.rawInput ?? '')
+  if (enhancement) {
+    if (rawInput.trim() === '') return { kind: 'error', text: 'Usage: /reply-enhance <draft>' }
+  } else if (rawInput.trim() !== '') {
+    return { kind: 'error', text: 'Usage: /reply-generate' }
+  }
+
+  const provider = enhancement ? config.replyEnhancementProvider : config.replyGenerationProvider
+  const model = enhancement ? config.replyEnhancementModel : config.replyGenerationModel
+  if ((provider === undefined) !== (model === undefined)) {
+    return { kind: 'error', text: `${label} provider and model must be configured together.` }
+  }
+  const route = resolveReplyRoute(invocation.agent.model.current(), provider, model)
+  if (route === undefined) {
+    return {
+      kind: 'error',
+      text: enhancement
+        ? 'Choose a model for this conversation or configure replyEnhancementProvider and replyEnhancementModel before using /reply-enhance.'
+        : 'Choose a model for this conversation or configure replyGenerationProvider and replyGenerationModel before using /reply-generate.',
+    }
+  }
+
+  try {
+    const info = await ctx.llm.resolveModelInfo(route.provider, route.model, invocation.signal)
+    const chosen = chooseReasoningEffort(info.reasoning?.efforts, config.replyReasoningEffort)
+    const context = collectCompactReplyContext(invocation.agent.session, config)
+    const message = enhancement
+      ? buildReplyEnhancementPrompt(rawInput, context, config.replyEnhancementRules)
+      : buildReplyGenerationPrompt(context)
+    const answer = await collectBtwAnswer(ctx.llm.stream({
+      provider: route.provider,
+      model: route.model,
+      ...chosen.effort === null ? {} : { reasoningEffort: chosen.effort },
+      ...config.replyMaxOutputTokens === undefined ? {} : { maxTokens: config.replyMaxOutputTokens },
+      messages: [message],
+      signal: invocation.signal,
+    }))
+    if (answer.failure !== undefined) {
+      return { kind: 'error', text: `${label} failed: ${answer.failure}` }
+    }
+    if (answer.text.trim() === '') {
+      return { kind: 'error', text: `${label} returned no text.` }
+    }
+    return { kind: 'success', text: answer.text }
+  } catch (error) {
+    if (invocation.signal.aborted) return { kind: 'error', text: `${label} was stopped.` }
+    return { kind: 'error', text: `${label} failed: ${messageOf(error)}` }
   }
 }
 

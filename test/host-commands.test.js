@@ -166,7 +166,12 @@ test('registers the Client-visible operationEnhance projection and keeps both co
   assert.equal(projection.key, 'operationEnhance')
   assert.equal(projection.stateVersion, 1)
   assert.equal(projection.wire.summary, false)
-  assert.deepEqual([...commands.keys()].sort(), ['btw', 'rewind'])
+  assert.deepEqual([...commands.keys()].sort(), [
+    'btw',
+    'reply-enhance',
+    'reply-generate',
+    'rewind',
+  ])
 })
 
 test('rewind serializes concurrent edits and reports cancellation and idle failures', async () => {

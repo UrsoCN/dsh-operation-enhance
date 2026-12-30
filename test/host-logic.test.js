@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  CONFIG_DEFAULTS,
   buildEditedContent,
   editMetadataOf,
   nextEditMetadata,
@@ -21,22 +22,20 @@ import {
 } from '../host-logic.js'
 
 test('config defaults to low and validates optional limits', () => {
-  assert.deepEqual(normalizeConfig(undefined), {
-    btwReasoningEffort: 'low',
-    btwMaxOutputTokens: undefined,
-    btwMaxContinuations: 2,
-    btwHistoryMaxTurns: 8,
-    btwHistoryMaxChars: 12000,
-  })
+  const defaults = {
+    ...CONFIG_DEFAULTS,
+    replyEnhancementRules: [...CONFIG_DEFAULTS.replyEnhancementRules],
+  }
+  assert.deepEqual(normalizeConfig(undefined), defaults)
   assert.deepEqual(normalizeConfig({
     btwReasoningEffort: null,
     btwMaxOutputTokens: 2048,
     btwHistoryMaxTurns: 3,
     btwHistoryMaxChars: 3000,
   }), {
+    ...defaults,
     btwReasoningEffort: null,
     btwMaxOutputTokens: 2048,
-    btwMaxContinuations: 2,
     btwHistoryMaxTurns: 3,
     btwHistoryMaxChars: 3000,
   })

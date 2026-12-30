@@ -1,13 +1,22 @@
 /** Pure parsing and request-shaping helpers for the operation-enhance Host plugin. */
 
-import { CONFIG_DEFAULTS, CONFIG_KEYS, CONFIG_LIMITS, parseBtwInput } from './contract.js'
+import {
+  CONFIG_DEFAULTS,
+  CONFIG_KEYS,
+  CONFIG_LIMITS,
+  REPLY_ROUTE_FIELDS,
+  assertCompleteReplyRoute,
+  normalizeOptionalConfigString,
+  normalizeReplyEnhancementRules,
+  parseBtwInput,
+} from './contract.js'
 
 const STANDARD_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh']
 
 /**
  * Validate the small configuration surface read by this bundle.
  * @param {unknown} input raw Loader row configuration.
- * @returns {{btwReasoningEffort: string | null, btwMaxOutputTokens: number | undefined, btwMaxContinuations: number, btwHistoryMaxTurns: number, btwHistoryMaxChars: number}} normalized values.
+ * @returns {object} normalized BTW, reply-route, reply-context, and reply-rule values.
  */
 export function normalizeConfig(input) {
   if (input === undefined) input = {}
@@ -54,12 +63,91 @@ export function normalizeConfig(input) {
     || historyMaxChars > CONFIG_LIMITS.btwHistoryMaxChars.max) {
     throw new TypeError(`operation-enhance config.btwHistoryMaxChars must be an integer from ${CONFIG_LIMITS.btwHistoryMaxChars.min} to ${CONFIG_LIMITS.btwHistoryMaxChars.max}`)
   }
+
+  const replyGenerationProvider = normalizeOptionalConfigString(
+    input.replyGenerationProvider,
+    REPLY_ROUTE_FIELDS.generation.provider,
+  )
+  const replyGenerationModel = normalizeOptionalConfigString(
+    input.replyGenerationModel,
+    REPLY_ROUTE_FIELDS.generation.model,
+  )
+  const replyEnhancementProvider = normalizeOptionalConfigString(
+    input.replyEnhancementProvider,
+    REPLY_ROUTE_FIELDS.enhancement.provider,
+  )
+  const replyEnhancementModel = normalizeOptionalConfigString(
+    input.replyEnhancementModel,
+    REPLY_ROUTE_FIELDS.enhancement.model,
+  )
+  assertCompleteReplyRoute(replyGenerationProvider, replyGenerationModel, 'reply generation')
+  assertCompleteReplyRoute(replyEnhancementProvider, replyEnhancementModel, 'reply enhancement')
+
+  const replyReasoningEffort = input.replyReasoningEffort === undefined
+    ? CONFIG_DEFAULTS.replyReasoningEffort
+    : input.replyReasoningEffort
+  if (replyReasoningEffort !== null
+    && (typeof replyReasoningEffort !== 'string' || replyReasoningEffort.trim() === '')) {
+    throw new TypeError('operation-enhance config.replyReasoningEffort must be a non-empty string or null')
+  }
+  const replyMaxOutputTokens = input.replyMaxOutputTokens
+  if (replyMaxOutputTokens !== undefined
+    && (!Number.isSafeInteger(replyMaxOutputTokens)
+      || replyMaxOutputTokens < CONFIG_LIMITS.replyMaxOutputTokens.min
+      || replyMaxOutputTokens > CONFIG_LIMITS.replyMaxOutputTokens.max)) {
+    throw new TypeError('operation-enhance config.replyMaxOutputTokens must be a positive safe integer')
+  }
+  const replyContextMaxChars = input.replyContextMaxChars === undefined
+    ? CONFIG_LIMITS.replyContextMaxChars.default
+    : input.replyContextMaxChars
+  if (!Number.isSafeInteger(replyContextMaxChars)
+    || replyContextMaxChars < CONFIG_LIMITS.replyContextMaxChars.min
+    || replyContextMaxChars > CONFIG_LIMITS.replyContextMaxChars.max) {
+    throw new TypeError(`operation-enhance config.replyContextMaxChars must be an integer from ${CONFIG_LIMITS.replyContextMaxChars.min} to ${CONFIG_LIMITS.replyContextMaxChars.max}`)
+  }
+  const replyContextMaxItems = input.replyContextMaxItems === undefined
+    ? CONFIG_LIMITS.replyContextMaxItems.default
+    : input.replyContextMaxItems
+  if (!Number.isSafeInteger(replyContextMaxItems)
+    || replyContextMaxItems < CONFIG_LIMITS.replyContextMaxItems.min
+    || replyContextMaxItems > CONFIG_LIMITS.replyContextMaxItems.max) {
+    throw new TypeError(`operation-enhance config.replyContextMaxItems must be an integer from ${CONFIG_LIMITS.replyContextMaxItems.min} to ${CONFIG_LIMITS.replyContextMaxItems.max}`)
+  }
+  const replyContextMaxItemChars = input.replyContextMaxItemChars === undefined
+    ? CONFIG_LIMITS.replyContextMaxItemChars.default
+    : input.replyContextMaxItemChars
+  if (!Number.isSafeInteger(replyContextMaxItemChars)
+    || replyContextMaxItemChars < CONFIG_LIMITS.replyContextMaxItemChars.min
+    || replyContextMaxItemChars > CONFIG_LIMITS.replyContextMaxItemChars.max) {
+    throw new TypeError(`operation-enhance config.replyContextMaxItemChars must be an integer from ${CONFIG_LIMITS.replyContextMaxItemChars.min} to ${CONFIG_LIMITS.replyContextMaxItemChars.max}`)
+  }
+  const replyContextMaxAssistantChars = input.replyContextMaxAssistantChars === undefined
+    ? CONFIG_LIMITS.replyContextMaxAssistantChars.default
+    : input.replyContextMaxAssistantChars
+  if (!Number.isSafeInteger(replyContextMaxAssistantChars)
+    || replyContextMaxAssistantChars < CONFIG_LIMITS.replyContextMaxAssistantChars.min
+    || replyContextMaxAssistantChars > CONFIG_LIMITS.replyContextMaxAssistantChars.max) {
+    throw new TypeError(`operation-enhance config.replyContextMaxAssistantChars must be an integer from ${CONFIG_LIMITS.replyContextMaxAssistantChars.min} to ${CONFIG_LIMITS.replyContextMaxAssistantChars.max}`)
+  }
+  const replyEnhancementRules = normalizeReplyEnhancementRules(input.replyEnhancementRules)
+
   return {
     btwReasoningEffort: effort === null ? null : effort.trim(),
     btwMaxOutputTokens: maxTokens,
     btwMaxContinuations: maxContinuations,
     btwHistoryMaxTurns: historyMaxTurns,
     btwHistoryMaxChars: historyMaxChars,
+    replyGenerationProvider,
+    replyGenerationModel,
+    replyEnhancementProvider,
+    replyEnhancementModel,
+    replyReasoningEffort: replyReasoningEffort === null ? null : replyReasoningEffort.trim(),
+    replyMaxOutputTokens,
+    replyContextMaxChars,
+    replyContextMaxItems,
+    replyContextMaxItemChars,
+    replyContextMaxAssistantChars,
+    replyEnhancementRules,
   }
 }
 

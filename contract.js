@@ -10,14 +10,44 @@ export const CONFIG_KEYS = Object.freeze([
   'btwMaxContinuations',
   'btwHistoryMaxTurns',
   'btwHistoryMaxChars',
+  'replyGenerationProvider',
+  'replyGenerationModel',
+  'replyEnhancementProvider',
+  'replyEnhancementModel',
+  'replyReasoningEffort',
+  'replyMaxOutputTokens',
+  'replyContextMaxChars',
+  'replyContextMaxItems',
+  'replyContextMaxItemChars',
+  'replyContextMaxAssistantChars',
+  'replyEnhancementRules',
+])
+
+/** Default enhancement rules used when the config omits them. */
+export const DEFAULT_REPLY_ENHANCEMENT_RULES = Object.freeze([
+  'Preserve the user intent, facts, constraints, and requested output format.',
+  'Make the request direct, specific, and actionable.',
+  'Remove filler and ambiguity; do not invent missing facts or requirements.',
 ])
 
 /** Defaults shared by the Loader schema and runtime normalization. */
 export const CONFIG_DEFAULTS = Object.freeze({
   btwReasoningEffort: 'low',
+  btwMaxOutputTokens: undefined,
   btwMaxContinuations: 2,
   btwHistoryMaxTurns: 8,
   btwHistoryMaxChars: 12000,
+  replyGenerationProvider: undefined,
+  replyGenerationModel: undefined,
+  replyEnhancementProvider: undefined,
+  replyEnhancementModel: undefined,
+  replyReasoningEffort: 'low',
+  replyMaxOutputTokens: undefined,
+  replyContextMaxChars: 8000,
+  replyContextMaxItems: 12,
+  replyContextMaxItemChars: 1200,
+  replyContextMaxAssistantChars: 800,
+  replyEnhancementRules: DEFAULT_REPLY_ENHANCEMENT_RULES,
 })
 
 /** Numeric bounds and defaults shared by the Loader schema and runtime normalization. */
@@ -26,7 +56,70 @@ export const CONFIG_LIMITS = Object.freeze({
   btwMaxContinuations: Object.freeze({ min: 0, max: 8, default: CONFIG_DEFAULTS.btwMaxContinuations }),
   btwHistoryMaxTurns: Object.freeze({ min: 0, max: 64, default: CONFIG_DEFAULTS.btwHistoryMaxTurns }),
   btwHistoryMaxChars: Object.freeze({ min: 0, max: 200000, default: CONFIG_DEFAULTS.btwHistoryMaxChars }),
+  replyMaxOutputTokens: Object.freeze({ min: 1, max: Number.MAX_SAFE_INTEGER }),
+  replyContextMaxChars: Object.freeze({ min: 0, max: 200000, default: CONFIG_DEFAULTS.replyContextMaxChars }),
+  replyContextMaxItems: Object.freeze({ min: 0, max: 100, default: CONFIG_DEFAULTS.replyContextMaxItems }),
+  replyContextMaxItemChars: Object.freeze({ min: 1, max: 20000, default: CONFIG_DEFAULTS.replyContextMaxItemChars }),
+  replyContextMaxAssistantChars: Object.freeze({ min: 0, max: 20000, default: CONFIG_DEFAULTS.replyContextMaxAssistantChars }),
+  replyEnhancementRules: Object.freeze({ minItems: 1, maxItems: 20, maxItemChars: 500 }),
 })
+
+/** Config field names for the two independently configured reply routes. */
+export const REPLY_ROUTE_FIELDS = Object.freeze({
+  generation: Object.freeze({
+    provider: 'replyGenerationProvider',
+    model: 'replyGenerationModel',
+  }),
+  enhancement: Object.freeze({
+    provider: 'replyEnhancementProvider',
+    model: 'replyEnhancementModel',
+  }),
+})
+
+/**
+ * Validate and trim one optional non-empty config string.
+ * @param {unknown} value raw value.
+ * @param {string} key config field name.
+ * @returns {string | undefined} normalized value.
+ */
+export function normalizeOptionalConfigString(value, key) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new TypeError(`operation-enhance config.${key} must be a non-empty string when set`)
+  }
+  return value.trim()
+}
+
+/**
+ * Require a provider/model pair to be both configured or both omitted.
+ * @param {string | undefined} provider provider id.
+ * @param {string | undefined} model model id.
+ * @param {string} label route label.
+ */
+export function assertCompleteReplyRoute(provider, model, label) {
+  if ((provider === undefined) !== (model === undefined)) {
+    throw new TypeError(`operation-enhance ${label} provider and model must be set together`)
+  }
+}
+
+/**
+ * Validate and trim the enhancement rule list while applying its default.
+ * @param {unknown} value raw rule list.
+ * @returns {string[]} normalized non-empty rules.
+ */
+export function normalizeReplyEnhancementRules(value) {
+  const limits = CONFIG_LIMITS.replyEnhancementRules
+  const rules = value === undefined ? DEFAULT_REPLY_ENHANCEMENT_RULES : value
+  if (!Array.isArray(rules) || rules.length < limits.minItems || rules.length > limits.maxItems) {
+    throw new TypeError(`operation-enhance config.replyEnhancementRules must contain ${limits.minItems} to ${limits.maxItems} rules`)
+  }
+  return rules.map((rule, index) => {
+    if (typeof rule !== 'string' || rule.trim() === '' || rule.trim().length > limits.maxItemChars) {
+      throw new TypeError(`operation-enhance config.replyEnhancementRules[${index}] must be a non-empty string of at most ${limits.maxItemChars} characters`)
+    }
+    return rule.trim()
+  })
+}
 
 /**
  * Parse `/btw [--effort <id>] <question>`.
