@@ -41,4 +41,4 @@
 - [x] **统一 Host/Client 解析契约**：为编辑元数据、BTW 参数、命令结果和 schemaVersion 提供单一来源，避免两端漂移。
 - [x] **增加真实运行时集成测试**：已用真实 Session 覆盖 replacement、`deriveMessages()`、projection、replay 和 checkpoint；用命令级 Agent fake 覆盖 maintenance、wake 过滤、并发、取消和 BTW 零工具。
 - [ ] **增加浏览器验证**：验证原生 user/steering 渲染未被覆盖、picker/侧栏交互、移动端布局、键盘及无障碍交互；当前页面未在当前 profile 安装该插件。
-- [ ] **记录最终结果**：完成实现后运行检查、更新本 TODO、提交、执行 code review，并修复审查发现后提交 `fix-review:`。
+- [x] **记录最终结果**：完成实现后运行检查、更新本 TODO、提交并执行最终 code review；本次最终审查未发现新的阻塞缺陷。
