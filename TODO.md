@@ -60,4 +60,9 @@
 ## 2026-12-30 `/btw` 侧栏打开回归
 
 - [x] **补齐快速完成时的侧栏兜底**：pending `command/run` 行出现时立即打开 BTW 侧栏；若命令在行首次渲染前已完成，则通过本浏览器提交的 `command/executed` 事件再打开一次，禁止历史行回放时自动打开。
-- [ ] **验证安装后的浏览器加载**：确认刷新 Web 页面后插件 Client slot 出现在 `conversation.input.left`、`sidebar.right.pane.tab` 和 `conversation.chat.commandview`；当前已确认未刷新页面只加载了 Host 半部分。
+- [x] **验证安装后的浏览器加载**：用无头 Chromium 打开当前 DSH Web，确认 Composer 的编辑/BTW/回复助手入口和插件 slot 已注册。
+
+## 2026-12-31 用户提示词渲染回归
+
+- [x] **移除重复子 slot 声明**：自定义 `operation-enhance-prompt` Chat 节点不再重复声明宿主已占用的 `conversation.chat.user.before`，避免 Client 激活抛错和宿主 `user` 渲染器缺失。
+- [x] **真实浏览器验证**：无头 Chromium 加载页面无 Console 异常；打开 `Hi` 会话后用户消息正常显示为气泡，未出现 `Unknown surface event: user`，Composer 三个入口正常显示。

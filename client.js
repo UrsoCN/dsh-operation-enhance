@@ -388,34 +388,24 @@ window.__ModuleLoader__.load({
       node,
       t,
       renderFactorySlot,
-      renderSlotChain,
       loadImage,
       openPicker,
     }) {
       const data = node.data
       const prepared = useMemo(() => contentData(data.content), [data.content])
-      const source = typeof renderSlotChain === 'function'
-        ? h('div', { className: 'oe-user-before' },
-          renderSlotChain('conversation.chat.user.before', {
-            source: data.source,
-            kind: 'user',
-          }, { fallback: null }))
-        : null
-      return h(Fragment, null,
-        source,
-        h('div', { className: 'oe-edited-row' },
-          h('div', { className: 'oe-edited-meta' },
-            h('span', { className: 'oe-revision-badge' }, t('edit.revision', { version: data.version })),
-            h(TextButton, {
-              label: t('edit.open'),
-              onClick: () => { openPicker(data.messageId, data.rootMessageId) },
-            })),
-          renderFactorySlot('conversation.chat.user.content', {
-            content: prepared.content,
-            loadImage,
-            facts: prepared.facts,
-            interactive: true,
-          })))
+      return h('div', { className: 'oe-edited-row' },
+        h('div', { className: 'oe-edited-meta' },
+          h('span', { className: 'oe-revision-badge' }, t('edit.revision', { version: data.version })),
+          h(TextButton, {
+            label: t('edit.open'),
+            onClick: () => { openPicker(data.messageId, data.rootMessageId) },
+          })),
+        renderFactorySlot('conversation.chat.user.content', {
+          content: prepared.content,
+          loadImage,
+          facts: prepared.facts,
+          interactive: true,
+        }))
     }
 
     function selectPickerPrompt(prompts, targetMessageId, targetRootMessageId) {
@@ -1001,9 +991,6 @@ window.__ModuleLoader__.load({
             name: 'conversation.chat.node',
             key: PROMPT_EDIT_KIND,
             locale: NS,
-            children: {
-              'conversation.chat.user.before': { kind: 'chain', scope: 'session' },
-            },
             inject: sessionId => ({
               openPicker: (messageId, rootMessageId) => {
                 openPicker(sessionId, messageId, rootMessageId)

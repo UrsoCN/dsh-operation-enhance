@@ -130,7 +130,7 @@ test('registers a supported-slot Client module without overriding native chat ro
   const chat = Array.isArray(chatRegistration) ? chatRegistration : [chatRegistration]
   assert.deepEqual(chat.map(registration => registration.key), ['operation-enhance-prompt'])
   assert.equal(chat.some(registration => registration.priority === -1), false)
-  assert.equal(chat[0].children['conversation.chat.user.before'].kind, 'chain')
+  assert.equal(Object.hasOwn(chat[0], 'children'), false)
   const promptFace = chat[0].inject('session-1')
   assert.equal(typeof promptFace.openPicker, 'function')
 
@@ -333,6 +333,9 @@ test('registers a supported-slot Client module without overriding native chat ro
   assert.doesNotMatch(clientSource, /#dsw-icon-|openResource|subagentchat|btwSubagentAddress/)
   assert.doesNotMatch(clientSource, /document\.body|appendChild|display:\s*none/)
   assert.match(clientSource, /command\/executed/)
+  assert.doesNotMatch(clientSource, /conversation\.chat\.user\.before/)
+  assert.doesNotMatch(clientSource, /renderSlotChain/)
+  assert.doesNotMatch(clientSource, /\bchildren\s*:/)
   assert.match(clientSource, /useInput\(input => input\?\.draft \?\? ''\)/)
   assert.match(clientSource, /applyReplyDraft\(inputActions, result\)/)
   assert.match(clientSource, /inputActions\.setDraft\(result\)/)
